@@ -36,7 +36,7 @@ export function clipIngestText(text: string): string {
 
 export async function readIngestFile(
   file: File,
-  options?: { extractImage?: (input: ImageExtractInput) => Promise<string> },
+  options?: { extractImage?: (input: ImageExtractInput) => Promise<string>; preserveFullText?: boolean },
 ): Promise<IngestRead> {
   const mimeType = file.type || 'application/octet-stream';
   const filename = file.name || 'untitled';
@@ -55,7 +55,8 @@ export async function readIngestFile(
     return { kind: 'image', text, extracted: true, filename, mimeType };
   }
   const raw = await file.text();
-  const text = clipIngestText(raw);
+  if (options?.preserveFullText && raw.length > 4_000_000) throw new Error('The manuscript exceeds the 4,000,000-character import limit.');
+  const text = options?.preserveFullText ? raw : clipIngestText(raw);
   if (!text.trim()) throw new Error('That file was empty. Nothing was attached.');
   const kind: IngestKind = mimeType.startsWith('text') || /\.(txt|md|markdown)$/i.test(filename) ? 'text' : 'file';
   return { kind, text, extracted: true, filename, mimeType };

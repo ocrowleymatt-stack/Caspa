@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { Pool } from 'pg';
+import { Pool, type PoolClient } from 'pg';
 import { applySingleRebuildChange } from './workspaceRebuild';
 
 export class HybridConflictError extends Error {
@@ -285,35 +285,71 @@ export async function createManuscriptVersion(userId: string, projectId: string,
   }
 }
 
-export async function createDraftPreview(userId: string, projectId: string, input: {
-  sourceVersionId?: string | null; mode: string; chapterTitle: string; content: string; grounding?: Record<string, unknown>;
-}): Promise<any | null> {
-  if (!(await ownedProject(userId, projectId))) return null;
-  await database().query(
-    "UPDATE caspa_draft_previews SET status='stale',handled_at=now() WHERE user_id=$1 AND project_id=$2 AND status='previewed'",
-    [userId, projectId],
-  );
-  const id = randomUUID();
-  const result = await database().query(
-    `INSERT INTO caspa_draft_previews(id,project_id,user_id,source_version_id,status,mode,chapter_title,content,grounding)
-     VALUES($1,$2,$3,$4,'previewed',$5,$6,$7,$8) RETURNING *`,
-    [id, projectId, userId, input.sourceVersionId || null, input.mode, input.chapterTitle, input.content, input.grounding || {}],
-  );
-  await database().query(
-    'INSERT INTO caspa_project_audit_events(project_id,user_id,event_type,payload) VALUES($1,$2,$3,$4)',
-    [projectId, userId, 'draft.preview.created', { previewId: id, mode: input.mode, chapterTitle: input.chapterTitle }],
-  );
-  return result.rows[0];
+async function saveProposal<T>(
+  userId: string,
+  projectId: string,
+  sourceVersionId: string | null,
+  save: (client: PoolClient) => Promise<T>,
+): Promise<T | null> {
+  const client = await database().connect();
+  try {
+    await client.query('BEGIN');
+    const owner = await client.query(
+      'SELECT id FROM caspa_projects WHERE id=$1 AND user_id=$2 FOR UPDATE',
+      [projectId, userId],
+    );
+    if (!owner.rowCount) {
+      await client.query('ROLLBACK');
+      return null;
+    }
+    const latest = await client.query(
+      'SELECT id FROM caspa_manuscript_versions WHERE project_id=$1 ORDER BY revision DESC LIMIT 1',
+      [projectId],
+    );
+    assertExpectedSourceVersion(latest.rows[0]?.id || null, sourceVersionId);
+    const result = await save(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
-export async function latestDraftPreview(userId: string, projectId: string): Promise<any | null> {
+function mapDraftPreview(row: any) {
+  return { id: row.id, projectId: row.project_id, sourceVersionId: row.source_version_id, status: row.status, mode: row.mode, chapterTitle: row.chapter_title, content: row.content, grounding: row.grounding, createdAt: new Date(row.created_at).toISOString() };
+}
+
+export async function createDraftPreview(userId: string, projectId: string, input: {
+  sourceVersionId?: string | null; mode: string; chapterTitle: string; content: string; grounding?: Record<string, unknown>;
+}) {
+  return saveProposal(userId, projectId, input.sourceVersionId ?? null, async (client) => {
+    await client.query(
+      "UPDATE caspa_draft_previews SET status='stale',handled_at=now() WHERE user_id=$1 AND project_id=$2 AND status='previewed'",
+      [userId, projectId],
+    );
+    const id = randomUUID();
+    const result = await client.query(
+      `INSERT INTO caspa_draft_previews(id,project_id,user_id,source_version_id,status,mode,chapter_title,content,grounding)
+       VALUES($1,$2,$3,$4,'previewed',$5,$6,$7,$8) RETURNING *`,
+      [id, projectId, userId, input.sourceVersionId || null, input.mode, input.chapterTitle, input.content, input.grounding || {}],
+    );
+    await client.query(
+      'INSERT INTO caspa_project_audit_events(project_id,user_id,event_type,payload) VALUES($1,$2,$3,$4)',
+      [projectId, userId, 'draft.preview.created', { previewId: id, mode: input.mode, chapterTitle: input.chapterTitle }],
+    );
+    return mapDraftPreview(result.rows[0]);
+  });
+}
+
+export async function latestDraftPreview(userId: string, projectId: string) {
   const result = await database().query(
     'SELECT * FROM caspa_draft_previews WHERE user_id=$1 AND project_id=$2 ORDER BY created_at DESC LIMIT 1',
     [userId, projectId],
   );
-  if (!result.rowCount) return null;
-  const row = result.rows[0];
-  return { id: row.id, projectId: row.project_id, sourceVersionId: row.source_version_id, status: row.status, mode: row.mode, chapterTitle: row.chapter_title, content: row.content, grounding: row.grounding, createdAt: new Date(row.created_at).toISOString() };
+  return result.rowCount ? mapDraftPreview(result.rows[0]) : null;
 }
 
 export async function rejectDraftPreview(userId: string, previewId: string): Promise<boolean> {
@@ -333,6 +369,14 @@ export async function acceptDraftPreview(userId: string, previewId: string): Pro
   const client = await database().connect();
   try {
     await client.query('BEGIN');
+    const owner = await client.query(
+      'SELECT title FROM caspa_projects WHERE id=(SELECT project_id FROM caspa_draft_previews WHERE id=$1 AND user_id=$2) AND user_id=$2 FOR UPDATE',
+      [previewId, userId],
+    );
+    if (!owner.rowCount) {
+      await client.query('ROLLBACK');
+      return null;
+    }
     const preview = await client.query(
       "SELECT * FROM caspa_draft_previews WHERE id=$1 AND user_id=$2 AND status='previewed' FOR UPDATE",
       [previewId, userId],
@@ -342,14 +386,7 @@ export async function acceptDraftPreview(userId: string, previewId: string): Pro
       return null;
     }
     const row = preview.rows[0];
-    const owner = await client.query(
-      'SELECT id FROM caspa_projects WHERE id=$1 AND user_id=$2 FOR UPDATE',
-      [row.project_id, userId],
-    );
-    if (!owner.rowCount) {
-      await client.query('ROLLBACK');
-      return null;
-    }
+
     const latest = await client.query(
       'SELECT * FROM caspa_manuscript_versions WHERE project_id=$1 AND user_id=$2 ORDER BY revision DESC LIMIT 1 FOR UPDATE',
       [row.project_id, userId],
@@ -509,14 +546,14 @@ export async function getAuditEvents(userId: string, projectId: string): Promise
   return result.rows.map((row) => ({ id: String(row.id), type: row.event_type, payload: row.payload, createdAt: new Date(row.created_at).toISOString() }));
 }
 
-function manuscriptFromLegacyState(state: any): string {
+export function manuscriptFromLegacyState(state: any): string {
   return String(
     state?.commission?.artefact
       || state?.manuscript
       || state?.manuscriptSource
       || state?.whitePage
       || '',
-  ).trim();
+  );
 }
 
 /** Copy legacy project manuscripts into immutable v2 history without changing legacy state. */
@@ -548,7 +585,7 @@ export async function migrateOwnedProjects(userId: string): Promise<{ imported: 
       continue;
     }
     const content = manuscriptFromLegacyState(project.state);
-    if (!content) { empty += 1; continue; }
+    if (!content.trim()) { empty += 1; continue; }
     const created = await createManuscriptVersion(userId, project.id, {
       name: 'Imported legacy manuscript',
       trigger: 'legacy-migration',
@@ -578,22 +615,23 @@ export async function saveRebuildPlan(userId: string, projectId: string, input: 
   analysis: Record<string, unknown>;
   changes: unknown[];
 }): Promise<any | null> {
-  if (!(await ownedProject(userId, projectId))) return null;
-  await database().query(
-    "UPDATE caspa_rebuild_plans SET status='abandoned', updated_at=now() WHERE user_id=$1 AND project_id=$2 AND status IN ('analyzed','planned')",
-    [userId, projectId],
-  );
-  const id = randomUUID();
-  const result = await database().query(
-    `INSERT INTO caspa_rebuild_plans(id,project_id,user_id,source_version_id,status,analysis,changes)
-     VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
-    [id, projectId, userId, input.sourceVersionId || null, input.status, JSON.stringify(input.analysis), JSON.stringify(input.changes)],
-  );
-  await database().query(
-    'INSERT INTO caspa_project_audit_events(project_id,user_id,event_type,payload) VALUES($1,$2,$3,$4)',
-    [projectId, userId, `rebuild.${input.status}`, { planId: id, changeCount: input.changes.length }],
-  );
-  return mapRebuild(result.rows[0]);
+  return saveProposal(userId, projectId, input.sourceVersionId ?? null, async (client) => {
+    await client.query(
+      "UPDATE caspa_rebuild_plans SET status='abandoned', updated_at=now() WHERE user_id=$1 AND project_id=$2 AND status IN ('analyzed','planned')",
+      [userId, projectId],
+    );
+    const id = randomUUID();
+    const result = await client.query(
+      `INSERT INTO caspa_rebuild_plans(id,project_id,user_id,source_version_id,status,analysis,changes)
+       VALUES($1,$2,$3,$4,$5,$6,$7) RETURNING *`,
+      [id, projectId, userId, input.sourceVersionId || null, input.status, JSON.stringify(input.analysis), JSON.stringify(input.changes)],
+    );
+    await client.query(
+      'INSERT INTO caspa_project_audit_events(project_id,user_id,event_type,payload) VALUES($1,$2,$3,$4)',
+      [projectId, userId, `rebuild.${input.status}`, { planId: id, changeCount: input.changes.length }],
+    );
+    return mapRebuild(result.rows[0]);
+  });
 }
 
 export async function latestRebuildPlan(userId: string, projectId: string): Promise<any | null> {
@@ -654,6 +692,14 @@ export async function acceptRebuildChange(userId: string, planId: string, change
   const client = await database().connect();
   try {
     await client.query('BEGIN');
+    const owner = await client.query(
+      'SELECT title FROM caspa_projects WHERE id=(SELECT project_id FROM caspa_rebuild_plans WHERE id=$1 AND user_id=$2) AND user_id=$2 FOR UPDATE',
+      [planId, userId],
+    );
+    if (!owner.rowCount) {
+      await client.query('ROLLBACK');
+      return null;
+    }
     const planRes = await client.query(
       "SELECT * FROM caspa_rebuild_plans WHERE id=$1 AND user_id=$2 AND status IN ('analyzed','planned') FOR UPDATE",
       [planId, userId],
@@ -663,14 +709,7 @@ export async function acceptRebuildChange(userId: string, planId: string, change
       return null;
     }
     const row = planRes.rows[0];
-    const owner = await client.query(
-      'SELECT id FROM caspa_projects WHERE id=$1 AND user_id=$2 FOR UPDATE',
-      [row.project_id, userId],
-    );
-    if (!owner.rowCount) {
-      await client.query('ROLLBACK');
-      return null;
-    }
+
     const changes = Array.isArray(row.changes) ? row.changes : [];
     const target = changes.find((change: any) => change.id === changeId);
     if (!target || target.status !== 'pending') {
@@ -688,7 +727,14 @@ export async function acceptRebuildChange(userId: string, planId: string, change
         'This rebuild was planned against an older manuscript. Reload and plan again. The current version was not changed.',
       );
     }
-    const content = applySingleRebuildChange(String(latestVersion.content || ''), { ...target, status: 'accepted' });
+    const previous = String(latestVersion.content || '');
+    const content = applySingleRebuildChange(previous, target, { projectTitle: owner.rows[0].title });
+    if (content === previous) {
+      throw new HybridConflictError('VERSION_CONFLICT', 'This proposal no longer identifies an editable chapter. The manuscript was not changed.');
+    }
+    const gold = target.operation === 'gold';
+    const name = `${gold ? 'Accepted Gold Pass' : 'Accepted rebuild'} · ${target.chapterTitle}`;
+    const trigger = gold ? 'gold-accepted' : 'rebuild-accepted';
     const id = randomUUID();
     const created = await client.query(
       `INSERT INTO caspa_manuscript_versions
@@ -696,7 +742,7 @@ export async function acceptRebuildChange(userId: string, planId: string, change
        VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) RETURNING *`,
       [
         id, row.project_id, userId, Number(latestVersion.revision) + 1,
-        `Accepted rebuild · ${target.chapterTitle}`, 'rebuild-accepted', content,
+        name, trigger, content,
         checksum(content), words(content), chapters(content), latestVersion.id,
       ],
     );
@@ -712,7 +758,7 @@ export async function acceptRebuildChange(userId: string, planId: string, change
     );
     await client.query(
       'INSERT INTO caspa_project_audit_events(project_id,user_id,event_type,payload) VALUES($1,$2,$3,$4)',
-      [row.project_id, userId, 'manuscript.version.created', { versionId: id, trigger: 'rebuild-accepted', name: `Accepted rebuild · ${target.chapterTitle}` }],
+      [row.project_id, userId, 'manuscript.version.created', { versionId: id, trigger, name }],
     );
     await client.query('COMMIT');
     return { plan: mapRebuild(updated.rows[0]), version: mapVersion(created.rows[0]) };

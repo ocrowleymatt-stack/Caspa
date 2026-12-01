@@ -8,6 +8,7 @@ export type RebuildChange = {
   proposed: string;
   rationale: string;
   status: RebuildChangeStatus;
+  operation?: 'gold';
 };
 
 export type ManuscriptChapter = {
@@ -29,7 +30,11 @@ export type SplitOptions = {
   projectTitle?: string;
 };
 
-const CHAPTER_HEADING = /^(#{1,3}\s+.+)$/gm;
+const CHAPTER_HEADING = /^(#{1,3}[^\S\r\n]+[^\r\n]+|(?:Chapter|Ch|Chap)[^\S\r\n]+(?:\d+|[IVXLCDM]+)(?:[^\S\r\n]*[.:–—-][^\r\n]*)?[^\S\r\n]*)\r?$/gim;
+
+export function hasChapterHeading(text: string): boolean {
+  return !text.matchAll(CHAPTER_HEADING).next().done;
+}
 
 const STRUCTURAL_HEADING = /^(contents|table of contents|title|title page|copyright|dedication|acknowledgements|acknowledgments|about the author|foreword|preface|index|cast of characters|also by)\b/;
 const PART_HEADING = /^(book|part|volume|act)\b/;
@@ -111,7 +116,8 @@ export function splitManuscript(manuscript: string, options: SplitOptions = {}):
     const next = matches[index + 1]?.index ?? text.length;
     const headingLine = match[1].trim();
     const heading = headingTitle(headingLine);
-    const body = text.slice(start, next).replace(/^#+\s+[^\n]+\n?/, '').trim();
+    const section = text.slice(start + match[0].length, next);
+    const body = withoutChapterSeparator(section).trim();
     const rebuildable = isRebuildChapterHeading(heading)
       && !isBookTitleHeading(headingLine, heading, index, body, matches.length, options.projectTitle);
     return {
@@ -161,19 +167,28 @@ export function assembleManuscript(
   return [lead, body].filter((part) => part.trim()).join('\n\n');
 }
 
+// CONTINUE versions use a standalone horizontal rule between old and new chapters.
+function withoutChapterSeparator(section: string): string {
+  return section.replace(/\r?\n(?:\r?\n)[ \t]*---[ \t]*(?:\r?\n)+[ \t]*$/, '');
+}
+
 export function applyRebuildChanges(manuscript: string, changes: RebuildChange[], options: SplitOptions = {}): string {
   const accepted = changes.filter((change) => change.status === 'accepted' && change.proposed.trim());
   if (!accepted.length) return manuscript;
-  const { preamble, chapters } = splitManuscript(manuscript, options);
-  if (!chapters.length) return manuscript;
-  const next = chapters.map((chapter) => {
+  const { chapters } = splitManuscript(manuscript, options);
+  let revised = manuscript;
+  for (const chapter of chapters.slice().reverse()) {
     const change = accepted.find((item) => changeTargetsChapter(item, chapter, chapters));
-    if (!change || !chapter.rebuildable) {
-      return { title: chapter.title, headingLine: chapter.headingLine, body: chapter.body };
-    }
-    return { title: chapter.title, headingLine: chapter.headingLine, body: change.proposed.trim() };
-  });
-  return assembleManuscript(preamble, next);
+    if (!change || !chapter.body.trim()) continue;
+    const section = manuscript.slice(chapter.start, chapter.end);
+    const match = section.matchAll(CHAPTER_HEADING).next().value;
+    const heading = match?.index === 0 ? match[0] : '';
+    const body = withoutChapterSeparator(section.slice(heading.length));
+    const start = chapter.start + heading.length + (body.length - body.trimStart().length);
+    const end = chapter.start + heading.length + body.trimEnd().length;
+    revised = revised.slice(0, start) + change.proposed.trim() + revised.slice(end);
+  }
+  return revised;
 }
 
 export function applySingleRebuildChange(manuscript: string, change: RebuildChange, options: SplitOptions = {}): string {

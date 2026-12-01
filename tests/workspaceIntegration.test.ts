@@ -41,6 +41,17 @@ test('rebuild applies only accepted bounded chapter changes', () => {
   assert.equal(rejected, manuscript);
 });
 
+test('bounded chapter edits preserve imported spacing and continuation separators', () => {
+  const source = 'Front matter  \r\n\r\nChapter 1: Watch\r\n\r\nA bell rang.  \r\n\r\n---\n\n# Chapter 2\n\nThe clock struck.';
+  const [first] = splitRebuildChapters(source);
+  assert.equal(first.body, 'A bell rang.');
+  const revised = applySingleRebuildChange(source, {
+    id: 'gold', operation: 'gold', chapterTitle: first.title, chapterIndex: first.index,
+    currentExcerpt: first.body, proposed: 'The bell rang twice.', rationale: 'Clarify the signal.', status: 'pending',
+  });
+  assert.equal(revised, source.replace('A bell rang.', 'The bell rang twice.'));
+});
+
 test('artefact merge never overwrites canonical manuscript fields', () => {
   const merged = mergeWorkspaceArtefacts(
     { manuscript: 'CANON', whitePage: 'CANON', manuscriptSource: 'CANON', commission: { artefact: 'CANON', chapters: [] }, brief: { idea: 'seed' } },

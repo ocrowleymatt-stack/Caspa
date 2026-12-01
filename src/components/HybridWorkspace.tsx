@@ -109,6 +109,7 @@ export default function HybridWorkspace() {
   const [lastSave, setLastSave] = useState('');
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
+  const manuscriptInput = useRef<HTMLInputElement>(null);
   const reportRef = useRef<HTMLElement | null>(null);
   const knownVersion = useRef(0);
   const knownProjectRevision = useRef(0);
@@ -145,6 +146,7 @@ export default function HybridWorkspace() {
   }, [selected?.id]);
 
   useEffect(() => {
+    setDraftTitle('');
     setRebuildChapterIndex('');
     setUnboundJobs([]);
     setFinishedJobs([]);
@@ -185,7 +187,7 @@ export default function HybridWorkspace() {
         api(`/api/v2/projects/${encodeURIComponent(project.id)}/versions/latest`).catch(() => null),
       ]);
       const next = list.versions || [];
-      setVersions(next);
+      setVersions(latest ? [latest, ...next.filter((version: Version) => version.id !== latest.id)] : next);
       const text = latest?.content || initialManuscript(project);
       setManuscript(text);
       knownVersion.current = latest?.revision || next[0]?.revision || 0;
@@ -257,7 +259,7 @@ export default function HybridWorkspace() {
   };
 
   const ingestFile = async (file: File | undefined, promote = false) => {
-    if (!file) return;
+    if (!file || busy || (promote && (!selected || versions.length || manuscript.trim()))) return;
     if (!selected) {
       if (file.type.startsWith('image/')) {
         setNewIdea((current) => current || `Image ready after create: ${file.name}`);
@@ -271,7 +273,10 @@ export default function HybridWorkspace() {
     }
     setBusy(true);
     try {
-      const read = await readIngestFile(file, { extractImage: extractImageViaVision });
+      if (promote && !/\.(txt|md|markdown)$/i.test(file.name)) {
+        throw new Error('Choose a plain text or Markdown manuscript.');
+      }
+      const read = await readIngestFile(file, { extractImage: extractImageViaVision, preserveFullText: promote });
       const result = await api(`/api/v2/projects/${encodeURIComponent(selected.id)}/ingest`, {
         method: 'POST',
         headers: { 'If-Match': `"${selected.revision}"` },
@@ -343,7 +348,7 @@ export default function HybridWorkspace() {
     if (!selected) { setMessage('Open a project first.'); return; }
     if (!tool) { setMessage(`No room named “${labelOrId}”.`); return; }
     if (tool.id === 'workshop') { setStage('Workshop'); setActiveTool(null); return; }
-    if (tool.id === 'rebuild') { setStage('Revise'); setActiveTool(null); return; }
+    if (tool.id === 'rebuild' || tool.id === 'gold') { setStage('Revise'); setActiveTool(null); return; }
     if (tool.id === 'recovery') { setStage('Finish'); setActiveTool(null); return; }
     if (tool.id === 'preflight' || tool.id === 'publish') { setStage('Publish'); setActiveTool(null); return; }
     if (tool.id === 'compare') { setStage('Revise'); setActiveTool('compare'); return; }
@@ -361,26 +366,31 @@ export default function HybridWorkspace() {
     setActiveTool(null);
   };
 
+  const unsavedManuscript = manuscript !== (versions[0]?.content || '');
+
   const prepareDraft = async () => {
-    if (!selected || !draftTitle.trim()) return;
+    if (!selected || !draftTitle.trim() || busy || unsavedManuscript) return;
     setBusy(true); setMessage('Writing a private preview…');
     try {
       const result = await api(`/api/v2/projects/${encodeURIComponent(selected.id)}/draft-preview`, {
-        method: 'POST', body: JSON.stringify({ mode: manuscript.trim() ? 'append' : 'opening', chapterTitle: draftTitle, targetWords: 1200 }),
+        method: 'POST', timeoutMs: 300_000, body: JSON.stringify({ mode: manuscript.trim() ? 'append' : 'opening', chapterTitle: draftTitle, targetWords: 1200 }),
       });
       setPreview(result); setMessage('Preview ready. The page has not changed.');
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Draft preview failed.'); }
+    } catch (error) { handleConflict(error, 'Draft preview failed.'); }
     finally { setBusy(false); }
   };
 
   const handlePreview = async (accept: boolean) => {
-    if (!preview) return;
+    if (!preview || busy || (accept && unsavedManuscript)) return;
     setBusy(true);
     try {
       if (accept) {
         const version = await api(`/api/v2/draft-previews/${preview.id}/accept`, { method: 'POST', body: JSON.stringify({ authorConfirmed: true }) });
         setVersions((current) => [version, ...current]); setManuscript(version.content); knownVersion.current = version.revision;
+        setLastSave(version.createdAt);
+        setPreflight(null);
         setMessage(`Kept as version ${version.revision}.`);
+        setDraftTitle('');
         setPreview(null);
       } else {
         await api(`/api/v2/draft-previews/${preview.id}/reject`, { method: 'POST', body: '{}' }); setMessage('Preview thrown away. The page is unchanged.');
@@ -429,7 +439,7 @@ export default function HybridWorkspace() {
   };
 
   const analyzeRebuild = async () => {
-    if (!selected) return;
+    if (!selected || busy || unsavedManuscript) return;
     setBusy(true);
     try {
       const result = await api(`/api/v2/projects/${selected.id}/rebuild/analyze`, { method: 'POST', body: '{}' });
@@ -439,8 +449,8 @@ export default function HybridWorkspace() {
     finally { setBusy(false); }
   };
 
-  const planRebuild = async () => {
-    if (!selected || rebuildChapterIndex === '') return;
+  const planRebuild = async (operation: 'reconstruct' | 'gold') => {
+    if (!selected || rebuildChapterIndex === '' || busy || unsavedManuscript) return;
     const chapter = splitManuscript(manuscript, { projectTitle: selected?.title }).chapters.find((item) => item.index === rebuildChapterIndex);
     if (!chapter?.rebuildable) {
       setMessage('Choose a chapter to rewrite.');
@@ -450,16 +460,17 @@ export default function HybridWorkspace() {
     try {
       const result = await api(`/api/v2/projects/${selected.id}/rebuild/plan`, {
         method: 'POST',
-        body: JSON.stringify({ chapterIndex: chapter.index, chapterTitle: chapter.title }),
+        timeoutMs: 240_000,
+        body: JSON.stringify({ chapterIndex: chapter.index, chapterTitle: chapter.title, operation }),
       });
       setRebuild(result);
-      setMessage('Rewrite ready. Read it before you keep it.');
-    } catch (error) { setMessage(error instanceof Error ? error.message : 'Rebuild plan failed.'); }
+      setMessage(operation === 'gold' ? 'Gold Pass preview ready for review.' : 'Reconstruction preview ready for review.');
+    } catch (error) { handleConflict(error, 'Chapter proposal failed.'); }
     finally { setBusy(false); }
   };
 
   const handleRebuildChange = async (changeId: string, accept: boolean) => {
-    if (!rebuild) return;
+    if (!rebuild || busy || (accept && unsavedManuscript)) return;
     setBusy(true);
     try {
       if (accept) {
@@ -468,7 +479,9 @@ export default function HybridWorkspace() {
         setVersions((current) => [result.version, ...current]);
         setManuscript(result.version.content);
         knownVersion.current = result.version.revision;
-        setMessage(`Kept the rewrite as version ${result.version.revision}.`);
+        setLastSave(result.version.createdAt);
+        setPreflight(null);
+        setMessage(`Kept as version ${result.version.revision}.`);
       } else {
         const plan = await api(`/api/v2/rebuild-plans/${rebuild.id}/changes/${changeId}/reject`, { method: 'POST', body: '{}' });
         setRebuild(plan);
@@ -560,6 +573,7 @@ export default function HybridWorkspace() {
       knownVersion.current = version.revision;
       setProposal(null);
       setLastSave(version.createdAt);
+      setPreflight(null);
       setMessage(`Saved as version ${version.revision}.`);
     } catch (error) {
       handleConflict(error, 'Could not save this version.');
@@ -599,7 +613,7 @@ export default function HybridWorkspace() {
       : stage === 'Structure' ? ['Brainstorm', 'Story Bible', 'Character Forge', 'Psychology Studio', 'Plot Architect']
       : stage === 'Draft' ? ['Writing Studio', 'Auto Drafter']
       : stage === 'Workshop' ? ['Critic Swarm']
-      : stage === 'Revise' ? ['Rip & Fix', 'Auto Drafter', 'Scalpel', 'Gold Refinery', 'Version compare']
+      : stage === 'Revise' ? ['Rip & Fix', 'Auto Drafter', 'Scalpel', 'Version compare']
       : stage === 'Publish' ? ['Imagine']
       : []
   );
@@ -786,6 +800,7 @@ export default function HybridWorkspace() {
                     <textarea
                       className={`hybrid-manuscript manuscript-page${stage === 'Workshop' && workshopNotesOpen ? ' has-workshop-report' : ''}`}
                       value={manuscript}
+                      readOnly={busy}
                       onChange={(event) => setManuscript(event.target.value)}
                       aria-label="Manuscript"
                       placeholder="Write here. A sentence is enough to start."
@@ -832,7 +847,8 @@ export default function HybridWorkspace() {
                   <section className="literary-card">
                     <p className="eyebrow">Get it down</p>
                     <p className="desk-muted">Type on the page, or attach notes. Saving makes this the first version of the book.</p>
-                    <button type="button" className="desk-ghost" onClick={() => fileInput.current?.click()}>Attach a file</button>
+                    <button type="button" className="desk-ghost" disabled={busy} onClick={() => fileInput.current?.click()}>Attach a file</button>
+                    {!versions.length && !manuscript.trim() && <button type="button" className="desk-ghost" disabled={busy} onClick={() => manuscriptInput.current?.click()}>Import manuscript</button>}
                     <button type="button" className="desk-primary" disabled={!manuscript.trim()} onClick={() => void saveVersion(manuscript, 'First version', 'ingest-promoted')}>Save as first version</button>
                     <button type="button" className="desk-ghost" onClick={() => void openTool('research')}>Research Desk</button>
                   </section>
@@ -850,7 +866,8 @@ export default function HybridWorkspace() {
 
                 {stage === 'Draft' && (
                   <section className="literary-card" data-testid="draft-with-caspa">
-                    <p className="eyebrow">Ask Caspa for a chapter</p>
+                    <p className="eyebrow">{manuscript.trim() ? 'Continue the manuscript' : 'Create an opening chapter'}</p>
+                    {unsavedManuscript && <p className="desk-muted">Save a version before drafting or accepting a preview.</p>}
                     <p className="desk-muted">
                       Name the chapter you want written. Caspa prepares a private preview. Accepting creates a new version. Rejecting leaves the manuscript untouched.
                     </p>
@@ -860,8 +877,8 @@ export default function HybridWorkspace() {
                         <div className="desk-preview">{preview.content}</div>
                         <p className="desk-muted">{preview.grounding?.summary}</p>
                         <div className="desk-row">
-                          <button type="button" className="desk-ghost" onClick={() => void handlePreview(false)}>Reject</button>
-                          <button type="button" className="desk-primary" onClick={() => void handlePreview(true)}>Keep as a version</button>
+                          <button type="button" className="desk-ghost" disabled={busy} onClick={() => void handlePreview(false)}>Reject</button>
+                          <button type="button" className="desk-primary" disabled={busy || unsavedManuscript} onClick={() => void handlePreview(true)}>Keep as a version</button>
                         </div>
                       </>
                     ) : (
@@ -875,7 +892,7 @@ export default function HybridWorkspace() {
                             placeholder="e.g. The harbour window"
                           />
                         </label>
-                        <button type="button" className="desk-primary" disabled={busy || !draftTitle.trim()} onClick={() => void prepareDraft()}>
+                        <button type="button" className="desk-primary" disabled={busy || unsavedManuscript || !draftTitle.trim()} onClick={() => void prepareDraft()}>
                           Write a private preview
                         </button>
                       </>
@@ -933,7 +950,7 @@ export default function HybridWorkspace() {
                   <section className="literary-card" data-testid="rebuild-panel">
                     <p className="eyebrow">One chapter at a time</p>
                     <p className="desk-muted">Look first. Then choose a chapter, see the rewrite, and keep it only if it is better.</p>
-                    <button type="button" className="desk-ghost" disabled={busy} onClick={() => void analyzeRebuild()}>1. Look at the structure</button>
+                    <button type="button" className="desk-ghost" disabled={busy || unsavedManuscript || !versions.length} onClick={() => void analyzeRebuild()}>1. Look at the structure</button>
                     {rebuild?.analysis?.summary && <p>{rebuild.analysis.summary}</p>}
                     <label className="desk-field">
                       <span>Chapter to rebuild</span>
@@ -951,22 +968,26 @@ export default function HybridWorkspace() {
                         ))}
                       </select>
                     </label>
-                    <button type="button" className="desk-ghost" disabled={busy || !selectedRebuildChapter?.rebuildable} onClick={() => void planRebuild()}>2. Rewrite this chapter</button>
+                    {unsavedManuscript && <p className="desk-muted">Save a version before revising or accepting a proposal.</p>}
+                    <div className="desk-row">
+                      <button type="button" className="desk-ghost" disabled={busy || unsavedManuscript || !selectedRebuildChapter?.rebuildable} onClick={() => void planRebuild('reconstruct')}>Reconstruct chapter</button>
+                      <button type="button" className="desk-ghost" disabled={busy || unsavedManuscript || !selectedRebuildChapter?.rebuildable} onClick={() => void planRebuild('gold')}>Run Gold Pass</button>
+                    </div>
                     {(rebuild?.changes || []).map((change: any) => (
                       <div key={change.id} className="desk-change">
-                        <strong>{change.chapterTitle} · {change.status}</strong>
+                        <strong>{change.operation === 'gold' ? 'Gold Pass' : 'Reconstruction'} · {change.chapterTitle} · {change.status}</strong>
                         <p>{change.rationale}</p>
                         <div className="desk-preview">{change.proposed}</div>
                         {change.status === 'pending' && (
                           <div className="desk-row">
-                            <button type="button" className="desk-ghost" onClick={() => void handleRebuildChange(change.id, false)}>Reject change</button>
-                            <button type="button" className="desk-primary" onClick={() => void handleRebuildChange(change.id, true)}>Accept as new version</button>
+                            <button type="button" className="desk-ghost" disabled={busy} onClick={() => void handleRebuildChange(change.id, false)}>Reject change</button>
+                            <button type="button" className="desk-primary" disabled={busy || unsavedManuscript} onClick={() => void handleRebuildChange(change.id, true)}>Accept as new version</button>
                           </div>
                         )}
                       </div>
                     ))}
                     <div className="gold-rule" />
-                    {['Rip & Fix', 'Auto Drafter', 'Scalpel', 'Gold Refinery', 'Version compare'].map((label) => (
+                    {['Rip & Fix', 'Auto Drafter', 'Scalpel', 'Version compare'].map((label) => (
                       <button key={label} type="button" className="desk-ghost" onClick={() => void openTool(label)}>{label}</button>
                     ))}
                   </section>
@@ -1052,6 +1073,11 @@ export default function HybridWorkspace() {
           </>
         )}
       </main>
+      <input ref={manuscriptInput} aria-label="Import manuscript file" type="file" className="sr-only" accept=".txt,.md,.markdown" onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        void ingestFile(file, true);
+      }} />
       <input ref={fileInput} type="file" className="sr-only" accept=".txt,.md,text/plain,text/markdown,image/*" onChange={(event) => void ingestFile(event.target.files?.[0])} />
     </div>
   );

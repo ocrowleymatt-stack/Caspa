@@ -31,6 +31,7 @@ function createMockServer() {
 
   const server = http.createServer((req, res) => {
     const url = req.url || '/';
+    if (url === '/api/v2/me') return json(res, 200, { success: true, data: { id: 'browser-fixture' } });
     if (url.startsWith('/api/v2/migration')) return json(res, 200, { success: true, data: { imported: 0, skipped: 0, empty: 0 } });
     if (url === '/api/projects' && req.method === 'GET') return json(res, 200, { success: true, data: { projects: versions.length || req.headers['x-has-project'] ? [project] : [] } });
     if (url === '/api/projects' && req.method === 'POST') {
@@ -139,8 +140,9 @@ test('browser journeys walk the integrated desk against a mocked server', { skip
   const address = server.address();
   const port = typeof address === 'object' && address ? address.port : 0;
   const base = `http://127.0.0.1:${port}`;
-  const browser = await puppeteer.default.launch({ headless: true, args: ['--no-sandbox', '--disable-setuid-sandbox'] });
+  let browser: Awaited<ReturnType<typeof puppeteer.default.launch>> | undefined;
   try {
+    browser = await puppeteer.default.launch({ headless: true, pipe: true, args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'] });
     const page = await browser.newPage();
     page.setDefaultTimeout(20000);
     await page.goto(base, { waitUntil: 'networkidle0' });
@@ -229,13 +231,16 @@ test('browser journeys walk the integrated desk against a mocked server', { skip
 
     await page.click('[data-testid="desk-stage-structure"]');
     await page.waitForFunction(() => /People and spine/i.test(document.body.innerText));
+    await page.click('[data-testid="desk-stage-draft"]');
+    await page.evaluate(() => Array.from(document.querySelectorAll('button')).find((node) => node.textContent?.trim() === 'Save version')?.click());
+    await page.waitForFunction(() => /Saved as version/i.test(document.querySelector('.desk-banner')?.textContent || ''));
     await page.click('[data-testid="desk-stage-revise"]');
     await page.waitForSelector('[data-testid="rebuild-panel"]');
     await page.click('[data-testid="rebuild-panel"] button');
     await page.waitForFunction(() => /Chapter 1 can be tightened/i.test(document.body.innerText));
     t.diagnostic(`journeys exercised at ${base}`);
   } finally {
-    await browser.close();
+    await browser?.close();
     await new Promise<void>((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
   }
 });

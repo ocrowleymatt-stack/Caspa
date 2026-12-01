@@ -1868,17 +1868,33 @@ export default function App() {
   };
 
   useEffect(() => {
-    try {
-      if (localStorage.getItem(LOCAL_GUEST_KEY) === '1') {
-        acceptUser(createLocalGuest());
-        setAuthLoading(false);
-        return;
-      }
-    } catch {
-      /* ignore */
-    }
-
+    let cancelled = false;
     const checkAuth = async () => {
+      if (!window.location.pathname.startsWith('/legacy')) {
+        try {
+          const response = await fetch('/api/v2/me', { cache: 'no-store', signal: AbortSignal.timeout(5000) });
+          const identity = response.ok ? (await response.json()).data : null;
+          if (cancelled) return;
+          if (typeof identity?.id === 'string' && identity.id) {
+            bindAuthentikCacheOwner(identity.id);
+            acceptUser({ uid: identity.id, email: '', displayName: '' });
+            setAuthLoading(false);
+            return;
+          }
+        } catch {
+          // Keep the existing sign-in flow available outside the authenticated proxy.
+        }
+      }
+      if (cancelled) return;
+      try {
+        if (localStorage.getItem(LOCAL_GUEST_KEY) === '1') {
+          acceptUser(createLocalGuest());
+          setAuthLoading(false);
+          return;
+        }
+      } catch {
+        /* ignore */
+      }
       try {
         const { initializeApp } = await import('firebase/app');
         const { getAuth, onAuthStateChanged } = await import('firebase/auth');
@@ -1898,7 +1914,9 @@ export default function App() {
           // Already initialised.
         }
 
+        if (cancelled) return;
         const unsubscribe = onAuthStateChanged(getAuth(), (firebaseUser) => {
+          if (cancelled) return;
           if (firebaseUser) {
             acceptUser({ uid: firebaseUser.uid, email: firebaseUser.email || '', displayName: firebaseUser.displayName || '' });
           }
@@ -1914,7 +1932,8 @@ export default function App() {
 
     const unsubscribe = checkAuth();
     return () => {
-      if (unsubscribe instanceof Promise) unsubscribe.then((unsub) => unsub?.());
+      cancelled = true;
+      void unsubscribe.then((unsub) => unsub?.());
     };
   }, []);
 

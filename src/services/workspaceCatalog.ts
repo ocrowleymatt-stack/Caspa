@@ -42,7 +42,7 @@ export const WORKSPACE_TOOLS: WorkspaceTool[] = [
   { id: 'rebuild', label: 'Rip up and rebuild', help: 'Analyse, plan, preview, then accept or reject each bounded change. Only accepted changes create a new version.', stages: ['Revise'], destructive: true },
   { id: 'architect', label: 'Rip & Fix', help: 'Specialist fixer for stuck structure. Treats output as a proposal against the selected version.', stages: ['Revise'], destructive: true },
   { id: 'scalpel', label: 'Scalpel', help: 'Cut sludge. Proposed cuts preview before they can become a version.', stages: ['Revise'] },
-  { id: 'gold', label: 'Gold Refinery', help: 'Multi-pass polish. The refined text is a proposal until you accept an immutable version.', stages: ['Revise', 'Finish'] },
+  { id: 'gold', label: 'Gold Refinery', help: 'Polish a selected chapter, then review it before saving a new version.', stages: ['Revise', 'Finish'] },
   { id: 'redpen', label: 'Red Pen', help: 'Fast quality scan of the current version. Advisory only.', stages: ['Workshop', 'Revise', 'Finish', 'Publish'] },
   { id: 'prizes', label: 'Prize Calibration', help: 'Craft-lens pressure test. Does not mutate the manuscript.', stages: ['Finish'] },
   { id: 'design', label: 'Imagine', help: 'Grok Imagine stills, then cover and picture-book design.', stages: ['Publish'] },
