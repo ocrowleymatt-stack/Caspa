@@ -1,0 +1,63 @@
+name: Inspect CASPA production preflight
+on:
+  push:
+    branches: [diagnostics/caspa-production-preflight]
+    paths: [.github/workflows/caspa-production-preflight.yml]
+permissions:
+  contents: read
+jobs:
+  inspect:
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    env:
+      SSH_KEY: ${{ secrets.PRIVATEKEY2 || secrets.HETZNER_SSH_KEY || secrets.ATLAS_SSH_PRIVATE_KEY || secrets.SSH_PRIVATE_KEY || secrets.DEPLOY_SSH_KEY || secrets.SERVER_SSH_KEY }}
+    steps:
+      - name: Report redacted nginx route structure
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          keyfile=$(mktemp)
+          hosts=$(mktemp)
+          trap 'rm -f "$keyfile" "$hosts"' EXIT
+          test -n "$SSH_KEY"
+          printf '%s\n' "$SSH_KEY" > "$keyfile"
+          ssh-keyscan -T 10 -H 116.202.24.63 > "$hosts" 2>/dev/null
+          ssh -o BatchMode=yes -o ConnectTimeout=15 -o UserKnownHostsFile="$hosts" -i "$keyfile" root@116.202.24.63 python3 - <<'PY'
+          import re, subprocess
+          nginx = subprocess.run(['nginx', '-T'], capture_output=True, text=True, check=True).stdout
+          lines = nginx.splitlines()
+          relevant = set()
+          for i, line in enumerate(lines):
+              if re.search(r'^\s*(?:server_name\s+.*\bcaspa\.ocrowley\.com\b|upstream\s+caspa_backend\b)', line):
+                  print('CASPA server or upstream declaration')
+                  relevant.update(range(max(0,i-3), min(len(lines),i+58)))
+          for i in sorted(relevant):
+              line = lines[i].split('#',1)[0].strip()
+              head = re.match(r'^(auth_request_set|auth_request|more_clear_input_headers|proxy_set_header|proxy_pass|proxy_pass_request_headers|include|server|upstream|set|location)\s+(.+?)(?:\s*[;{])?$', line)
+              if not head:
+                  continue
+              cmd, raw = head.groups()
+              values = raw.rstrip(';{ ').split()
+              if not values:
+                  continue
+              first = values[0]
+              if cmd in {'proxy_set_header','auth_request_set','set','more_clear_input_headers'}:
+                  if not re.search(r'authentik|caspa|^\$ak_',raw,re.I):
+                      continue
+                  safe = [v for v in values if v in {'""',"''"} or re.fullmatch(r'\$[A-Za-z0-9_]+',v)]
+                  print(cmd, first if re.fullmatch(r'''["']?[A-Za-z0-9_$-]+["']?''',first) else '[name]', ' '.join(safe) or '[literal]')
+              elif cmd in {'proxy_pass','server'}:
+                  if first.startswith(('http://127.0.0.1:', '127.0.0.1:', 'http://localhost:', 'localhost:')):
+                      print(cmd, 'loopback', re.search(r':([0-9]+)',first)[1])
+                  elif first == 'http://caspa_backend':
+                      print(cmd, 'caspa_backend')
+                  else:
+                      print(cmd,'[other target]')
+              elif cmd == 'include':
+                  print(cmd, '[separate configuration file]')
+              elif cmd == 'location':
+                  print(cmd, 'root' if values[-1] == '/' else 'auth outpost' if 'outpost.goauthentik.io' in raw else '[other location]')
+              else:
+                  print(cmd, 'enabled' if first != 'off' else 'off')
+          PY
