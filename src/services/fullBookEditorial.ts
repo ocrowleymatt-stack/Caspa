@@ -134,6 +134,12 @@ ${JSON.stringify(sections)}`));
   return { issues: [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
 }
 
+class OverlappingRepairs extends EditorialHold {
+  constructor(section: number, readonly passage: string) {
+    super(`Repairs in section ${section} overlap.`);
+  }
+}
+
 function splice(text: string, changes: unknown, related: Finding[], section: number) {
   if (!Array.isArray(changes) || !changes.length || changes.length > 12) {
     throw new EditorialHold(`The editor supplied no usable repairs for section ${section}.`);
@@ -153,8 +159,11 @@ function splice(text: string, changes: unknown, related: Finding[], section: num
 
   let revised = text;
   let boundary = text.length;
-  for (const edit of edits) {
-    if (edit.end > boundary) throw new EditorialHold(`Repairs in section ${section} overlap.`);
+  for (const [index, edit] of edits.entries()) {
+    if (edit.end > boundary) {
+      const previous = edits[index - 1];
+      throw new OverlappingRepairs(section, text.slice(edit.start, Math.max(edit.end, previous.end)));
+    }
     revised = revised.slice(0, edit.start) + edit.after + revised.slice(edit.end);
     boundary = edit.start;
   }
@@ -234,18 +243,33 @@ BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
 SECTION ${chapter.order + 1}: ${chapter.title}
 Repair the findings below with the smallest effective changes. Preserve voice, point of view, distinctive imagery, established facts and continuity. Change only what the findings justify. Keep dialogue in character. Preserve citations and quoted source material. Do not add factual claims, named sources or citations. Avoid generic embellishment or padding.
-Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage.
+Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage. Use one replacement for each affected passage. Anchors must never overlap.
 ACTUAL READINGS FROM RELATED SECTIONS: ${JSON.stringify(context)}
 FINDINGS: ${JSON.stringify(related)}
 SECTION TEXT:
 ${text}`;
         let feedback: string[] = [];
-        for (let attempt = 0; attempt < 2; attempt++) {
-          const { patches } = asObject(await complete(feedback.length
-            ? `${prompt}\n\nPRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}\nRetry against the original section above.`
-            : prompt));
-          const { content, edits } = splice(text, patches, related, chapter.order + 1);
+        let overlap: OverlappingRepairs | undefined;
+        for (let reviewed = 0; reviewed < 2;) {
+          const instructions = [prompt];
+          if (feedback.length) {
+            instructions.push(`PRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}\nRetry against the original section above.`);
+          }
+          if (overlap) {
+            instructions.push(`The previous patch batch contained overlapping anchors. Use a single exact replacement for the affected passage below. Keep unrelated changes separate and use the original section above.\nOVERLAPPING SOURCE: ${JSON.stringify(overlap.passage)}`);
+          }
+          const { patches } = asObject(await complete(instructions.join('\n\n')));
+          let candidate: ReturnType<typeof splice>;
+          try {
+            candidate = splice(text, patches, related, chapter.order + 1);
+          } catch (error) {
+            if (!(error instanceof OverlappingRepairs) || overlap) throw error;
+            overlap = error;
+            continue;
+          }
+          const { content, edits } = candidate;
           feedback = await reviewPreservation(complete, brief, mode, chapter.title, context, edits);
+          reviewed++;
           if (!feedback.length) {
             return { chapter: { ...chapter, content, wordCount: words(content), updatedAt: Date.now() }, count: edits.length };
           }

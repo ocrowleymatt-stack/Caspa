@@ -86,3 +86,40 @@ test('the ferry-office rewrite retries from the original when the stakes disappe
   assert.deepEqual(checkpoints, [repaired]);
   assert.equal(sources[0].content, original);
 });
+
+test('an overlapping patch gets one correction before preservation review', async () => {
+  const initial = section(0, `${untouched} ${problem}`);
+  const overlapping = [
+    { before: problem, after: repair },
+    { before: initial.content, after: `${untouched} ${repair}` },
+  ];
+  for (const correctsOverlap of [true, false]) {
+    const phases: string[] = [];
+    const saved: string[] = [];
+    const run = editFullBook([initial], 'A keeper waits.', 'novel', async (prompt) => {
+      if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({
+        summary: 'The keeper waits.', findings: prompt.includes(problem) ? [finding] : [],
+      });
+      if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [] });
+      if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) {
+        phases.push('preservation');
+        return JSON.stringify({ accepted: true, losses: [] });
+      }
+      const retry = prompt.includes('OVERLAPPING SOURCE');
+      phases.push(retry ? 'correction' : 'proposal');
+      if (retry) assert.ok(prompt.includes(JSON.stringify(initial.content)));
+      return JSON.stringify({ patches: retry && correctsOverlap ? [overlapping[0]] : overlapping });
+    }, () => {}, (chapters) => { saved.push(chapters[0].content); });
+
+    if (correctsOverlap) {
+      const result = await run;
+      assert.equal(result.chapters[0].content, `${untouched} ${repair}`);
+      assert.deepEqual(saved, [result.chapters[0].content]);
+      assert.deepEqual(phases, ['proposal', 'correction', 'preservation']);
+    } else {
+      await assert.rejects(run, /Repairs in section 1 overlap/);
+      assert.deepEqual(saved, []);
+      assert.deepEqual(phases, ['proposal', 'correction']);
+    }
+  }
+});
