@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler, type Request, type Response } from '
 import { createHash } from 'node:crypto';
 import { requestUser, requireOperator } from '../middleware/authenticatedUser';
 import { getBuildStamp } from '../services/buildInfoService';
+import { queueServerCommission } from '../services/serverCommissionJobService';
 import {
   acceptDraftPreview,
   acceptRebuildChange,
@@ -290,6 +291,55 @@ asyncRoute('post', '/projects/:projectId/critique', async (req, res) => {
   return res.status(201).json({ success: true, data: saved });
 });
 
+function fullBookKey(projectId: string) {
+  return `full-book:${projectId}`;
+}
+
+function findFullBookJob(userId: string, projectId: string) {
+  return listUserJobs(userId, 100, projectId).find((job) => job.idempotencyKey === fullBookKey(projectId));
+}
+
+asyncRoute('get', '/projects/:projectId/full-book', async (req, res) => {
+  const user = requestUser(res);
+  const project = await getOwnedProject(user.id, req.params.projectId);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  const job = findFullBookJob(user.id, project.id);
+  return res.json({ success: true, data: job ? jobSummary(job) : null });
+});
+
+asyncRoute('post', '/projects/:projectId/full-book', async (req, res) => {
+  const user = requestUser(res);
+  const project = await getOwnedProject(user.id, req.params.projectId);
+  if (!project) return res.status(404).json({ success: false, message: 'Project not found.' });
+  const existing = findFullBookJob(user.id, project.id);
+  if (existing) return res.status(200).json({ success: true, data: jobSummary(existing) });
+
+  const latest = await latestManuscriptVersion(user.id, project.id);
+  if (latest || manuscriptFromLegacyState(project.state).trim()) {
+    return res.status(409).json({ success: false, message: 'Use a blank project to build a full book from a brief. This project already has a manuscript.' });
+  }
+  const saved = project.state?.brief || {};
+  const idea = String(saved.idea || project.state?.hybrid?.startingIdea || '').trim();
+  const target = saved.targetWordCount;
+  if (idea.length < 8 || (target !== undefined && (!Number.isInteger(target) || target < 500 || target > 120_000))) {
+    return res.status(400).json({ success: false, message: 'Add a project brief and choose a target between 500 and 120,000 words.' });
+  }
+  const id = queueServerCommission({
+    brief: {
+      title: project.title, mode: project.mode, idea, targetWordCount: target,
+      tone: String(saved.tone || ''), audience: String(saved.audience || ''), output: String(saved.output || ''),
+    },
+    chapters: [],
+    diagnosis: { verdict: '', inputType: 'plan', wordCount: 0, chapterCount: 0, viabilityScore: 0, suggestRebuild: false, recommendations: [], chapterSummaries: [], editorNotes: '' },
+    selectedRecommendationIds: [],
+    scope: { type: 'whole' },
+    fromBrief: true,
+  }, { projectId: project.id, idempotencyKey: fullBookKey(project.id) });
+  const queued = getUserJob(user.id, id);
+  if (!queued) return res.status(500).json({ success: false, message: 'Could not locate the queued book.' });
+  return res.status(202).json({ success: true, data: jobSummary(queued) });
+});
+
 asyncRoute('post', '/projects/:projectId/recover-job/:jobId', async (req, res) => {
   const user = requestUser(res);
   const job = getUserJob(user.id, req.params.jobId);
@@ -305,6 +355,10 @@ asyncRoute('post', '/projects/:projectId/recover-job/:jobId', async (req, res) =
     });
   }
   const result = job.result as any;
+  const fullBook = job.idempotencyKey === fullBookKey(req.params.projectId);
+  if (fullBook && (result?.fullBook !== true || req.body?.authorConfirmed !== true)) {
+    return res.status(409).json({ success: false, message: 'Review the complete manuscript before confirming you want to keep it.' });
+  }
   const content = String(result?.artefact || result?.finalText || '');
   if (!content.trim()) return res.status(409).json({ success: false, message: 'The completed job has no manuscript payload.' });
   const summaries = await listManuscriptVersionSummaries(user.id, req.params.projectId);
@@ -316,11 +370,11 @@ asyncRoute('post', '/projects/:projectId/recover-job/:jobId', async (req, res) =
   const latest = await latestManuscriptVersion(user.id, req.params.projectId);
   try {
     const version = await createManuscriptVersion(user.id, req.params.projectId, {
-      name: `Recovered Finish run · ${new Date(job.updatedAt).toLocaleString('en-GB')}`,
-      trigger: 'finish-job-recovery',
+      name: fullBook ? 'Full book draft' : `Recovered Finish run · ${new Date(job.updatedAt).toLocaleString('en-GB')}`,
+      trigger: fullBook ? 'full-book-accepted' : 'finish-job-recovery',
       content,
-      sourceVersionId: latest?.id || null,
-      expectedSourceVersionId: latest?.id || null,
+      sourceVersionId: fullBook ? null : latest?.id || null,
+      expectedSourceVersionId: fullBook ? null : latest?.id || null,
     });
     return version ? res.status(201).json({ success: true, data: version }) : res.status(404).json({ success: false, message: 'Project not found.' });
   } catch (error) {

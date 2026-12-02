@@ -28,15 +28,30 @@ async function status(page: Page, message: string) {
 }
 
 const database = process.env.CASPA_E2E_DATABASE_URL;
-test('writing desk: create, import, reconstruct, continue and Gold Pass through the built app',
+test('writing desk: full book, chapter preview, import, reconstruction, continuation and Gold Pass through the built app',
   { skip: !database, timeout: 90_000 }, async () => {
     const prompts: string[] = [];
+    let releaseLastSection: () => void;
+    const lastSectionReady = new Promise<void>((resolve) => { releaseLastSection = resolve; });
     const provider = createServer(async (req, res) => {
       let body = '';
       for await (const part of req) body += part;
       const prompt = String(JSON.parse(body).messages.at(-1).content);
       prompts.push(prompt);
-      const value = prompt.includes('Review the candidate')
+      const wholeBookChapter = prompt.includes('BOOK: The Last Watch') && prompt.match(/^CHAPTER (\d+):/m);
+      const section = Number(wholeBookChapter?.[1]);
+      if (section === 25) await lastSectionReady;
+      const value = prompt.includes('Plan the complete book from the author’s brief.')
+        ? JSON.stringify({ chapters: Array.from({ length: 25 }, (_, index) => {
+          if (index === 0) return { title: 'Last Signal', summary: 'The light fails and the keeper commits to signalling by hand.' };
+          if (index === 24) return { title: 'Safe Harbour', summary: 'The boat reaches harbour and the keeper learns who was aboard.' };
+          return { title: `Watch ${index + 1}`, summary: `The keeper tries a new signal during watch ${index + 1}.` };
+        }) })
+        : wholeBookChapter
+          ? (section === 25
+            ? 'The boat drew alongside and the keeper recognised his brother at the bow. '.repeat(247)
+            : `During watch ${section} the keeper raised the lamp towards the boat. `.repeat(292))
+          : prompt.includes('Review the candidate')
         ? JSON.stringify({ approved: true, violations: [], summary: 'Tide chronology holds.' })
         : prompt.includes('Operation: opening')
           ? 'The clerk marked the tide an hour early.'
@@ -105,6 +120,41 @@ test('writing desk: create, import, reconstruct, continue and Gold Pass through 
         await status(page, 'Preview ready.');
       };
 
+      await page.waitForSelector('input[aria-label="New project title"]');
+      await page.type('input[aria-label="New project title"]', 'The Last Watch');
+      await page.type('textarea[aria-label="Rough project idea"]', 'A lighthouse keeper must guide the last boat through the fog.');
+      await page.type('input[aria-label="Target words"]', '80000');
+      await button(page, 'Build full book', '[data-testid="new-project-form"]');
+      await status(page, 'CASPA is building your book.');
+      const books = (await get('/api/projects')).projects;
+      const wholeBookId = books.find((project: { title: string }) => project.title === 'The Last Watch').id;
+      const wholeBookPath = `/api/v2/projects/${wholeBookId}/full-book`;
+      const bookJob = await get(wholeBookPath);
+      assert.ok(bookJob.id);
+      const repeated = await fetch(base + wholeBookPath, { method: 'POST', headers: auth });
+      assert.equal((await repeated.json()).data.id, bookJob.id);
+      assert.equal((await fetch(base + wholeBookPath, { headers: { ...auth, 'x-authentik-uid': 'another-reader' } })).status, 404);
+      await page.reload({ waitUntil: 'domcontentloaded' });
+      await page.waitForSelector('.hybrid-project-card');
+      await page.evaluate(() => Array.from(document.querySelectorAll<HTMLButtonElement>('.hybrid-project-card'))
+        .find((item) => item.querySelector('h3')?.textContent === 'The Last Watch')?.click());
+      await page.waitForSelector('[aria-label="Full book progress"]');
+      releaseLastSection!();
+      await button(page, 'Review full manuscript');
+      await page.waitForSelector('[aria-label="Full book preview"]');
+      const wholeText = await page.$eval('textarea[aria-label="Full book preview"]', (field) => field.value);
+      assert.match(wholeText, /^# Last Signal[\s\S]+# Safe Harbour[\s\S]+recognised his brother/);
+      assert.equal((await get(`/api/v2/projects/${wholeBookId}/versions`)).versions.length, 0);
+      await button(page, 'Keep full manuscript');
+      await status(page, 'Kept as version 1.');
+      const wholeVersion = await latest(wholeBookId);
+      assert.equal(wholeVersion.trigger, 'full-book-accepted');
+      assert.ok(wholeVersion.wordCount >= 80_000);
+      assert.equal(wholeVersion.chapterCount, 25);
+      assert.equal(wholeVersion.content.trim(), wholeText.trim());
+
+      await page.click('[data-testid="desk-stage-library"]');
+      await button(page, 'New book');
       const created = await newBook('Tide Tables', 'A clerk keeps the tide tables and suspects they are wrong.');
       await page.click('[data-testid="desk-stage-draft"]');
       await preview('Chapter 1');
@@ -198,6 +248,7 @@ test('writing desk: create, import, reconstruct, continue and Gold Pass through 
       assert.ok(exported.ok);
       assert.equal(await exported.text(), gold.content);
     } finally {
+      releaseLastSection!();
       await browser?.close();
       if (app.exitCode === null) {
         const exited = once(app, 'exit');

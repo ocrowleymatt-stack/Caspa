@@ -45,7 +45,8 @@ test('older completed jobs are archived losslessly and remain retrievable', () =
   fs.renameSync(`${archiveFile}.hidden`, archiveFile);
 });
 
-test('archived job assignment persists and then matches only that project', () => {
+test('archived job assignment persists and then matches only that project', (t) => {
+  t.mock.timers.enable({ apis: ['Date'], now: Date.now() + 100 });
   const first = createJob('commission');
   updateJob(first.id, {
     status: 'complete',

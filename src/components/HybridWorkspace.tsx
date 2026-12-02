@@ -14,6 +14,7 @@ import { briefFromProject, collectToolCache, hydrateToolCache, type WorkspacePro
 import { extractImageViaVision, readIngestFile } from '../services/workspaceIngest';
 import { splitManuscript, splitRebuildChapters } from '../services/workspaceRebuild';
 import type { WorkshopCouncil } from '../services/workspaceCouncil';
+import type { JobListRecord } from '../services/jobProvenance';
 import { fetchWithTimeout, AI_FETCH_TIMEOUT_MS, friendlyFetchError } from '../lib/fetchWithTimeout';
 import WorkspaceToolHost from './WorkspaceToolHost';
 
@@ -93,6 +94,8 @@ export default function HybridWorkspace() {
   const [council, setCouncil] = useState<(WorkshopCouncil & { id?: string }) | null>(null);
   const [rebuild, setRebuild] = useState<any | null>(null);
   const [finishedJobs, setFinishedJobs] = useState<any[]>([]);
+  const [fullBookJob, setFullBookJob] = useState<JobListRecord | null>(null);
+  const [fullBookPreview, setFullBookPreview] = useState<string | null>(null);
   const [unboundJobs, setUnboundJobs] = useState<any[]>([]);
   const [assignPreviewId, setAssignPreviewId] = useState('');
   const [rebuildChapterIndex, setRebuildChapterIndex] = useState<number | ''>('');
@@ -101,6 +104,7 @@ export default function HybridWorkspace() {
   const [newTitle, setNewTitle] = useState('');
   const [newIdea, setNewIdea] = useState('');
   const [newMode, setNewMode] = useState('novel');
+  const [newTarget, setNewTarget] = useState('');
   const [activeTool, setActiveTool] = useState<WorkspaceToolId | null>(null);
   const [proposal, setProposal] = useState<string | null>(null);
   const [conflict, setConflict] = useState('');
@@ -174,12 +178,26 @@ export default function HybridWorkspace() {
     };
   }, [selected?.id]);
 
+  const fullBookRunning = fullBookJob?.status === 'queued' || fullBookJob?.status === 'running';
+  useEffect(() => {
+    if (!selected || !fullBookRunning) return;
+    const projectId = selected.id;
+    let cancelled = false;
+    const refresh = () => api(`/api/v2/projects/${projectId}/full-book`)
+      .then((job) => { if (job && !cancelled) setFullBookJob(job); })
+      .catch(() => { /* Keep the last known progress while reconnecting. */ });
+    const timer = window.setInterval(refresh, 2500);
+    return () => { cancelled = true; window.clearInterval(timer); };
+  }, [selected?.id, fullBookRunning]);
+
   const loadProject = async (project: WorkspaceProject, nextStage: DeskStage, options?: { keepTool?: boolean; preserveToolCache?: boolean }) => {
     if (!options?.keepTool) setActiveTool(null);
     setSelected(project);
     setStage(nextStage);
     setCouncil(null);
     setDiagnosis(null);
+    setFullBookJob(null);
+    setFullBookPreview(null);
     setBusy(true);
     try {
       const [list, latest] = await Promise.all([
@@ -193,16 +211,18 @@ export default function HybridWorkspace() {
       knownVersion.current = latest?.revision || next[0]?.revision || 0;
       knownProjectRevision.current = project.revision;
       if (!options?.preserveToolCache) hydrateToolCache(project, text);
-      const [draftData, diagnosisData, critiqueData, rebuildData] = await Promise.all([
+      const [draftData, diagnosisData, critiqueData, rebuildData, fullBookData] = await Promise.all([
         api(`/api/v2/projects/${encodeURIComponent(project.id)}/draft-preview`).catch(() => null),
         api(`/api/v2/projects/${encodeURIComponent(project.id)}/diagnosis`).catch(() => null),
         api(`/api/v2/projects/${encodeURIComponent(project.id)}/critique`).catch(() => null),
         api(`/api/v2/projects/${encodeURIComponent(project.id)}/rebuild`).catch(() => null),
+        api(`/api/v2/projects/${encodeURIComponent(project.id)}/full-book`).catch(() => null),
       ]);
       setPreview(draftData);
       setDiagnosis(diagnosisData);
       setCouncil(critiqueData);
       setRebuild(rebuildData);
+      setFullBookJob(fullBookData?.id ? fullBookData : null);
       setPreflight(null);
       setProposal(null);
       setConflict('');
@@ -232,10 +252,27 @@ export default function HybridWorkspace() {
     }
   };
 
-  const createNewProject = async () => {
+  const startFullBook = async (projectId: string) => {
+    setBusy(true);
+    try {
+      const job = await api(`/api/v2/projects/${projectId}/full-book`, { method: 'POST', body: '{}' });
+      setFullBookJob(job);
+      setStage('Finish');
+      setMessage('CASPA is building your book. You can leave and come back.');
+    } catch (error) {
+      handleConflict(error, 'Could not start the book. The project is saved.');
+    } finally { setBusy(false); }
+  };
+
+  const createNewProject = async (buildFullBook = false) => {
     const title = newTitle.trim() || newIdea.trim().slice(0, 72) || 'Untitled manuscript';
     const idea = newIdea.trim();
     if (idea.length < 8) { setMessage('Give Caspa at least one rough sentence, note, or observation.'); return; }
+    const targetWordCount = newTarget ? Number(newTarget) : undefined;
+    if (targetWordCount !== undefined && (!Number.isInteger(targetWordCount) || targetWordCount < 500 || targetWordCount > 120_000)) {
+      setMessage('Choose a word target between 500 and 120,000.');
+      return;
+    }
     setBusy(true);
     try {
       const project = await api('/api/projects', {
@@ -245,16 +282,17 @@ export default function HybridWorkspace() {
           title,
           mode: newMode,
           state: {
-            brief: { title, mode: newMode, idea, tone: '', audience: '', output: 'A complete, author-controlled manuscript.', targetWordCount: 80000, createdAt: new Date().toISOString() },
+            brief: { title, mode: newMode, idea, tone: '', audience: '', output: 'A complete, author-controlled manuscript.', targetWordCount, createdAt: new Date().toISOString() },
             hybrid: { startingIdea: idea, createdIn: 'caspa-integrated' },
             whitePage: '', manuscriptSource: '', ingest: { sources: [] },
           },
         }),
       });
       setProjects((current) => [project, ...current]);
-      setShowNewProject(false); setNewTitle(''); setNewIdea('');
+      setShowNewProject(false); setNewTitle(''); setNewIdea(''); setNewTarget('');
       setMessage('Project ready. The page is empty until you write, paste, or ask Caspa.');
-      await openProject(project, 'Idea');
+      await openProject(project, buildFullBook ? 'Finish' : 'Idea');
+      if (buildFullBook) await startFullBook(project.id);
     } catch (error) { setMessage(error instanceof Error ? error.message : 'Could not create the project.'); setBusy(false); }
   };
 
@@ -501,7 +539,7 @@ export default function HybridWorkspace() {
       api(`/api/jobs?limit=20&status=complete&projectId=${encodeURIComponent(selected.id)}`),
       api(`/api/jobs?limit=20&status=complete&unbound=1`),
     ]).then(([bound, unbound]) => {
-      setFinishedJobs((bound.jobs || []).filter((job: any) => job.resultAvailable && job.projectId === selected.id));
+      setFinishedJobs((bound.jobs || []).filter((job: any) => job.resultAvailable && job.projectId === selected.id && job.idempotencyKey !== `full-book:${selected.id}`));
       setUnboundJobs((unbound.jobs || []).filter((job: any) => job.resultAvailable && !job.projectId));
     }).catch(() => {
       setFinishedJobs([]);
@@ -513,13 +551,36 @@ export default function HybridWorkspace() {
     refreshFinishJobs();
   }, [stage, selected?.id]);
 
-  const recoverJob = async (jobId: string) => {
-    if (!selected) return;
+  const loadFullBookPreview = async () => {
+    if (!fullBookJob) return;
     setBusy(true);
     try {
-      const version = await api(`/api/v2/projects/${selected.id}/recover-job/${jobId}`, { method: 'POST', body: '{}' });
+      const { result } = await api(`/api/jobs/${fullBookJob.id}/result`);
+      if (typeof result?.finalText !== 'string' || !result.finalText.trim()) throw new Error('The job has no full manuscript.');
+      setFullBookPreview(result.finalText);
+    } catch (error) { handleConflict(error, 'Could not open the full manuscript.'); }
+    finally { setBusy(false); }
+  };
+
+  const retryFullBook = async () => {
+    if (!fullBookJob || !selected) return;
+    setBusy(true);
+    try {
+      await api(`/api/jobs/${fullBookJob.id}/retry`, { method: 'POST', body: '{}' });
+      setFullBookJob(await api(`/api/v2/projects/${selected.id}/full-book`));
+      setMessage('CASPA is resuming the book.');
+    } catch (error) { handleConflict(error, 'Could not resume the book.'); }
+    finally { setBusy(false); }
+  };
+
+  const recoverJob = async (jobId: string, fullBook = false) => {
+    if (!selected || (fullBook && unsavedManuscript)) return;
+    setBusy(true);
+    try {
+      const version = await api(`/api/v2/projects/${selected.id}/recover-job/${jobId}`, { method: 'POST', body: JSON.stringify({ authorConfirmed: fullBook }) });
       setVersions((current) => current.some((item) => item.id === version.id) ? current : [version, ...current]);
       setManuscript(version.content); knownVersion.current = version.revision;
+      setLastSave(version.createdAt); setPreflight(null); setFullBookPreview(null);
       setMessage(`Kept as version ${version.revision}.`);
     } catch (error) { handleConflict(error, 'Could not recover the finished job.'); }
     finally { setBusy(false); }
@@ -716,8 +777,12 @@ export default function HybridWorkspace() {
                 <label className="desk-field">A sentence, note, or half-formed thought
                   <textarea aria-label="Rough project idea" value={newIdea} onChange={(event) => setNewIdea(event.target.value)} placeholder="Paste or type the rough idea here…" />
                 </label>
+                <label className="desk-field">Target words (optional)
+                  <input type="number" aria-label="Target words" min={500} max={120000} step={1} value={newTarget} onChange={(event) => setNewTarget(event.target.value)} />
+                </label>
                 <div className="desk-row">
-                  <button type="button" className="desk-primary" disabled={busy} onClick={() => void createNewProject()}>Create project</button>
+                  <button type="button" className="desk-primary" disabled={busy} onClick={() => void createNewProject(true)}>Build full book</button>
+                  <button type="button" className="desk-ghost" disabled={busy} onClick={() => void createNewProject()}>Create project</button>
                   <button type="button" className="desk-ghost" onClick={() => fileInput.current?.click()}>Attach a file</button>
                 </div>
               </section>
@@ -842,6 +907,49 @@ export default function HybridWorkspace() {
                   ))}
                   {!versions.length && <p className="desk-muted">Nothing saved yet. Write, then save a version.</p>}
                 </section>
+
+                {selected && ['Idea', 'Draft', 'Finish'].includes(stage) && (fullBookJob || (!versions.length && !manuscript.trim())) && (
+                  <section className="literary-card" data-testid="full-book-panel">
+                    <p className="eyebrow">Full book</p>
+                    {!fullBookJob && (
+                      <>
+                        <p className="desk-muted">CASPA plans and writes the entire manuscript in the background.</p>
+                        <button type="button" className="desk-primary" disabled={busy} onClick={() => void startFullBook(selected.id)}>Build full book</button>
+                      </>
+                    )}
+                    {fullBookRunning && fullBookJob && (
+                      <>
+                        <p role="status">{fullBookJob.stage?.startsWith('writing:') ? `Writing section ${fullBookJob.stage.split(':')[1]}`
+                          : fullBookJob.stage?.startsWith('final-qa') ? 'Checking the full draft'
+                          : fullBookJob.progress >= 80 ? 'Completing the full draft'
+                          : fullBookJob.progress >= 15 ? 'Writing the book' : 'Planning the book'}</p>
+                        <progress aria-label="Full book progress" max={100} value={fullBookJob.progress} />
+                      </>
+                    )}
+                    {fullBookJob?.status === 'failed' && (
+                      <>
+                        <p>Book generation paused. Any saved progress is available for retry.</p>
+                        <button type="button" className="desk-ghost" disabled={busy} onClick={() => void retryFullBook()}>Retry full book</button>
+                      </>
+                    )}
+                    {fullBookJob?.status === 'complete' && fullBookJob.resultAvailable && (
+                      <>
+                        <p>{versions.some((version) => version.trigger === 'full-book-accepted')
+                          ? 'Full manuscript saved.' : `Full manuscript ready · ${(fullBookJob.provenance?.wordCount || 0).toLocaleString('en-GB')} words`}</p>
+                        {!fullBookPreview && <button type="button" className="desk-primary" disabled={busy} onClick={() => void loadFullBookPreview()}>Review full manuscript</button>}
+                        {fullBookPreview && (
+                          <>
+                            <textarea className="hybrid-manuscript manuscript-page" aria-label="Full book preview" readOnly value={fullBookPreview} />
+                            <div className="desk-row">
+                              <button type="button" className="desk-ghost" onClick={() => setFullBookPreview(null)}>Close preview</button>
+                              <button type="button" className="desk-primary" disabled={busy || versions.length > 0 || unsavedManuscript} onClick={() => void recoverJob(fullBookJob.id, true)}>Keep full manuscript</button>
+                            </div>
+                          </>
+                        )}
+                      </>
+                    )}
+                  </section>
+                )}
 
                 {stage === 'Idea' && (
                   <section className="literary-card">

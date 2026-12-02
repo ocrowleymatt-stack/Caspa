@@ -164,7 +164,7 @@ test('browser journeys walk the integrated desk against a mocked server', { skip
 
     await page.waitForSelector('[data-testid="new-project-form"] textarea, textarea[aria-label="Rough project idea"]');
     await page.type('textarea[aria-label="Rough project idea"]', 'A clerk keeps the tide tables and the sea arrives early.');
-    await page.click('button.desk-primary');
+    await page.evaluate(() => Array.from(document.querySelectorAll('button')).find((node) => node.textContent?.trim() === 'Create project')?.click());
     await page.waitForFunction(() => /Idea|Draft|Private writing desk/i.test(document.body.innerText));
 
     const widths = [1440, 1280, 1024, 768, 390];

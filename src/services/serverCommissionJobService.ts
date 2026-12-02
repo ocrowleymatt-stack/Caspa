@@ -21,6 +21,7 @@ export interface ServerCommissionPayload {
   selectedRecommendationIds: string[];
   scope: CommissionScope;
   autoResearch?: boolean;
+  fromBrief?: boolean;
   promises?: StoryPromise[];
 }
 
@@ -53,10 +54,11 @@ function totalWords(chapters: Chapter[]): number {
   return chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0);
 }
 
-function targetWords(brief: ServerCommissionBrief): number {
+function targetWords(brief: ServerCommissionBrief, fromBrief = false): number {
   const supplied = typeof brief.targetWordCount === 'number' && Number.isFinite(brief.targetWordCount) && brief.targetWordCount > 0
     ? Math.round(brief.targetWordCount)
     : 0;
+  if (fromBrief && supplied) return supplied;
   const mode = (brief.mode || '').toLowerCase();
 
   if (mode === 'nonfiction') return supplied >= 5000 ? supplied : 50000;
@@ -184,7 +186,7 @@ MODE: ${brief.mode}
 AUDIENCE: ${brief.audience || 'General reader'}
 TONE: ${brief.tone || 'Clear and controlled'}
 BOOK PURPOSE / PREMISE: ${brief.idea || ''}
-FULL BOOK TARGET: ${targetWords(brief).toLocaleString()} words
+FULL BOOK TARGET: ${targetWords(brief, payload.fromBrief).toLocaleString()} words
 THIS CHAPTER TARGET: ${chapterTarget.toLocaleString()} words. Acceptable range ${Math.round(chapterTarget * 0.92).toLocaleString()}–${Math.round(chapterTarget * 1.08).toLocaleString()} words.
 
 ${nonfictionContract(brief)}
@@ -205,6 +207,7 @@ ${continuityBefore(working, chapter.order) || '[First chapter]'}
 RULES:
 - The target word count is a production requirement, not a suggestion.
 - Output the finished chapter only; no task notes or word-count commentary.
+${payload.fromBrief ? '- Return the chapter body without repeating the chapter title. Deliver the final turn of the book in the final chapter.' : ''}
 - Preserve continuity and do not reintroduce the whole book at every chapter.
 - Never repeat definitions, drug profiles, frameworks, examples, checklists or tables already owned by another chapter unless a short cross-reference is genuinely necessary.
 - Do not use filler to reach length. Add missing substance instead.
@@ -250,11 +253,17 @@ ${continuityBefore(working, chapter.order) || '[First chapter]'}`;
 }
 
 async function rebuildArchitecture(payload: ServerCommissionPayload, chapters: Chapter[]): Promise<Chapter[]> {
-  const target = targetWords(payload.brief);
+  const target = targetWords(payload.brief, payload.fromBrief);
   const source = chapters.map((c) => `# ${c.title}\n${c.summary}\n${c.content}`).join('\n\n').slice(0, 90000);
-  const prompt = `Rebuild the architecture of this ${payload.brief.mode} book into a coherent chapter plan capable of supporting ${target.toLocaleString()} finished words.
+  const sections = Math.max(target >= 3000 ? 2 : 1, Math.ceil(target / 3200));
+  const creation = payload.fromBrief
+    ? `Plan the complete manuscript from opening through resolution. Return exactly ${sections} chapters or sections. Specify what changes in each section, what carries into the next, and how the final section resolves what the opening establishes. This is the internal plan for a full draft.`
+    : '';
+  const prompt = `${payload.fromBrief ? 'Plan the complete book from the author’s brief.' : 'Rebuild the existing book plan.'}
+Rebuild the architecture of this ${payload.brief.mode} book into a coherent chapter plan capable of supporting ${target.toLocaleString()} finished words.
 Return JSON only: {"chapters":[{"title":"...","summary":"specific chapter purpose, required coverage, and what this chapter must NOT duplicate from neighbouring chapters"}]}.
 Preserve valuable source material and all important reader promises. Avoid essay-bundle structure. Give every chapter one distinct editorial job. Aim for enough chapters to give each chapter a practical 2,000–4,500 word allocation where appropriate.
+${creation}
 
 ${nonfictionContract(payload.brief)}
 
@@ -265,6 +274,12 @@ SOURCE:\n${source}`;
   if (!match) throw new Error('Rebuild architecture returned no usable JSON');
   const parsed = JSON.parse(match[0]);
   if (!Array.isArray(parsed.chapters) || !parsed.chapters.length) throw new Error('Rebuild architecture returned no chapters');
+  if (payload.fromBrief && (parsed.chapters.length !== sections || parsed.chapters.some((chapter: any) =>
+    typeof chapter?.title !== 'string' || !chapter.title.trim() || /[\r\n]/.test(chapter.title)
+    || typeof chapter?.summary !== 'string' || !chapter.summary.trim())
+    || new Set(parsed.chapters.map((chapter: any) => chapter.title.trim().toLowerCase())).size !== sections)) {
+    throw new Error(`The planner did not return ${sections} distinct, usable sections. Retry to generate a complete plan.`);
+  }
   return parsed.chapters.map((c: any, index: number) => ({
     id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
     title: String(c.title || `Chapter ${index + 1}`),
@@ -403,10 +418,9 @@ async function runFinalQa(payload: ServerCommissionPayload, chapters: Chapter[],
   return working;
 }
 
-export function queueServerCommission(payload: ServerCommissionPayload): string {
-  const job = createJob('commission', 'queued');
-  updateJob(job.id, { status: 'queued', progress: 0, stage: 'queued', input: payload as any });
-  setTimeout(() => void runServerCommission(job.id), 0);
+export function queueServerCommission(payload: ServerCommissionPayload, options?: { projectId: string; idempotencyKey: string }): string {
+  const job = createJob('commission', 'queued', { ...options, input: payload as unknown as Record<string, unknown> });
+  if (job.status === 'queued') setTimeout(() => void runServerCommission(job.id), 0);
   return job.id;
 }
 
@@ -424,14 +438,14 @@ export async function runServerCommission(jobId: string): Promise<void> {
 
     updateJob(jobId, { status: 'running', stage: existingCheckpoint ? `resuming:${totalWords(working)}-words` : 'starting', progress: Math.max(job.progress || 0, 2), error: undefined });
 
-    if (!existingCheckpoint && (payload.scope.type === 'rebuild' || payload.diagnosis.recommendations.some((r) => payload.selectedRecommendationIds.includes(r.id) && r.actionType === 'rebuild'))) {
-      updateJob(jobId, { stage: 'rebuilding', progress: 6 });
+    if (!existingCheckpoint && (payload.fromBrief || payload.scope.type === 'rebuild' || payload.diagnosis.recommendations.some((r) => payload.selectedRecommendationIds.includes(r.id) && r.actionType === 'rebuild'))) {
+      updateJob(jobId, { stage: payload.fromBrief ? 'planning' : 'rebuilding', progress: 6 });
       working = await rebuildArchitecture(payload, working);
       updateJob(jobId, { checkpoint: { chapters: working, completedOrders: [], phase: 'rebuilding' } as any, stage: 'rebuilding', progress: 12 });
     }
 
-    const fullTarget = targetWords(payload.brief);
-    const chapterTarget = Math.max(600, Math.round(fullTarget / Math.max(1, working.length)));
+    const fullTarget = targetWords(payload.brief, payload.fromBrief);
+    const chapterTarget = Math.max(payload.fromBrief ? 250 : 600, Math.round(fullTarget / Math.max(1, working.length)));
     const scoped = chaptersInScope(working, payload.scope);
     const targets = scoped.filter((c) => !completedOrders.has(c.order));
 
@@ -536,7 +550,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
       status: 'complete',
       progress: 100,
       stage: `complete:${words}/${fullTarget}-words`,
-      result: { finalText: artefact, artefact, chapters: working, words, targetWords: fullTarget, promises: payload.promises || [], project: payload.brief },
+      result: { finalText: artefact, artefact, chapters: working, words, targetWords: fullTarget, promises: payload.promises || [], project: payload.brief, ...(payload.fromBrief ? { fullBook: true } : {}) },
       input: undefined,
       checkpoint: undefined,
     });
@@ -544,7 +558,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
     const latest = getJob(jobId);
     const checkpoint = latest?.checkpoint as unknown as Checkpoint | undefined;
     const message = error instanceof Error ? error.message : 'Server commission failed';
-    if (checkpoint?.chapters?.length) {
+    if (checkpoint?.chapters?.length && !job.input.fromBrief) {
       const held = [...checkpoint.chapters].sort((a, b) => a.order - b.order);
       const artefact = held.map((c) => `# ${c.title}\n\n${c.content || ''}`).join('\n\n---\n\n');
       const words = totalWords(held);
