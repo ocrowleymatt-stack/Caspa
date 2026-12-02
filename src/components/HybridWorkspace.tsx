@@ -97,7 +97,7 @@ export default function HybridWorkspace() {
   const [fullBookJob, setFullBookJob] = useState<JobListRecord | null>(null);
   const [fullBookPreview, setFullBookPreview] = useState<{
     chapters: { title: string; content: string }[];
-    editorial?: { sectionsReviewed: number; passagesRevised: number };
+    editorial?: { sectionsReviewed: number; passagesRevised: number; sectionsRetained?: number[] };
   } | null>(null);
   const [readerChapter, setReaderChapter] = useState(0);
   const readerHeading = useRef<HTMLHeadingElement>(null);
@@ -889,6 +889,7 @@ export default function HybridWorkspace() {
                         {fullBookPreview && readerSection && (
                           <>
                             {fullBookPreview.editorial && <p className="desk-muted">Editorial review complete · {fullBookPreview.editorial.sectionsReviewed} sections checked · {fullBookPreview.editorial.passagesRevised} passages revised</p>}
+                            {!!fullBookPreview.editorial?.sectionsRetained?.length && <p className="desk-muted">Sections kept in their original wording after review: {fullBookPreview.editorial.sectionsRetained.join(', ')}</p>}
                             <div className="desk-reader-controls">
                               <label className="desk-field">Jump to section
                                 <select value={readerChapter} onChange={(event) => setReaderChapter(Number(event.target.value))}>

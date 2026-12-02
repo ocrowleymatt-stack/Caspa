@@ -83,14 +83,17 @@ test('whole-book findings lead to a bounded repair and a separate reread', async
   assert.equal(prompts.filter((prompt) => prompt.startsWith('CASPA WHOLE-BOOK EDITOR')).length, 2);
 });
 
-test('an ambiguous edit cannot modify the draft or pass review', async () => {
+test('an ambiguous edit is kept out of the manuscript and referred to whole-book review', async () => {
   let checkpoints = 0;
-  await assert.rejects(editFullBook([section(0, `${problem}\n\n${untouched}\n\n${problem}`)], 'A keeper waits.', 'novel',
+  const source = `${problem}\n\n${untouched}\n\n${problem}`;
+  const result = await editFullBook([section(0, source)], 'A keeper waits.', 'novel',
     async (prompt) => {
       if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({ summary: 'The keeper waits.', findings: [finding] });
       if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [] });
       return JSON.stringify({ patches: [{ before: problem, after: repair }] });
-    }, () => {}, () => { checkpoints++; }), /missing or ambiguous/);
+    }, () => {}, () => { checkpoints++; });
+  assert.equal(result.chapters[0].content, source);
+  assert.deepEqual(result.report.sectionsRetained, [1]);
   assert.equal(checkpoints, 0);
 });
 
@@ -103,6 +106,42 @@ test('an empty verdict cannot pass a draft dominated by copied prose', async () 
       assert.match(prompt, /substantial share of the section/);
       return JSON.stringify({ patches: [] });
     }, () => {}, () => assert.fail('Repetitive prose must not pass without a valid repair.')), EditorialHold);
+});
+
+test('a rejected rewrite keeps the original while the next section is repaired and the book reread', async () => {
+  const source = [section(0, `${untouched}\n\n${problem}`), section(1, `The wind dropped. ${problem}`)];
+  const reads: number[] = [];
+  let wholeReads = 0;
+  const checkpoints: Chapter[][] = [];
+  const result = await editFullBook(source, 'A keeper waits.', 'novel', async (prompt) => {
+    if (prompt.startsWith('CASPA SECTION EDITOR')) {
+      reads.push(prompt.includes('SECTION 1:') ? 1 : 2);
+      return JSON.stringify({ summary: 'The keeper waits.', findings: prompt.includes(problem) ? [finding] : [] });
+    }
+    if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) {
+      if (++wholeReads > 1) {
+        assert.match(prompt, /SECTIONS KEPT IN THEIR ORIGINAL WORDING/);
+        assert.match(prompt, /loses essential meaning in section 1/);
+        assert.match(prompt, /counted six knocks/);
+      }
+      return JSON.stringify({ findings: [] });
+    }
+    if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) {
+      return JSON.stringify(prompt.includes('SECTION: Watch 1') ? { accepted: false, losses: [
+        { edit: 1, quote: problem, reason: 'Retain the narrator’s subjective sense of time.' },
+      ] } : { accepted: true, losses: [] });
+    }
+    if (prompt.includes('SECTION 1:')) assert.match(prompt, /ADJACENT SCENE TEXT: .*The wind dropped/);
+    const after = prompt.includes('PRESERVATION FEEDBACK') ? 'The keeper counted seven knocks against the shutter.' : repair;
+    return JSON.stringify({ patches: [{ before: problem, after }] });
+  }, () => {}, (chapters) => checkpoints.push(chapters));
+
+  assert.deepEqual(reads, [1, 2, 2]);
+  assert.equal(wholeReads, 2);
+  assert.equal(result.chapters[0].content, source[0].content);
+  assert.equal(result.chapters[1].content, `The wind dropped. ${repair}`);
+  assert.deepEqual(result.report, { status: 'passed', sectionsReviewed: 2, passagesRevised: 1, sectionsRetained: [1] });
+  assert.equal(checkpoints.length, 1);
 });
 
 test('the ferry-office rewrite retries from the original when the stakes disappear', async () => {
@@ -151,10 +190,10 @@ test('the ferry-office rewrite retries from the original when the stakes disappe
 test('unchanged patches alone cannot resolve a finding', async () => {
   await assert.rejects(editFullBook([section(0, problem)], 'A keeper waits.', 'novel', async (prompt) => {
     if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({ summary: 'The keeper waits.', findings: [finding] });
-    if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [] });
+    if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [{ ...finding, section: 1 }] });
     assert.match(prompt, /^CASPA PASSAGE EDITOR/);
     return JSON.stringify({ patches: [{ before: problem, after: problem }] });
-  }, () => {}, () => assert.fail('An unchanged patch must not create a checkpoint.')), /no usable repairs/);
+  }, () => {}, () => assert.fail('An unchanged patch must not create a checkpoint.')), /Material editorial issues remain/);
 });
 
 test('an overlapping patch gets one correction before preservation review', async () => {
@@ -187,7 +226,9 @@ test('an overlapping patch gets one correction before preservation review', asyn
       assert.deepEqual(saved, [result.chapters[0].content]);
       assert.deepEqual(phases, ['proposal', 'correction', 'preservation']);
     } else {
-      await assert.rejects(run, /Repairs in section 1 overlap/);
+      const result = await run;
+      assert.equal(result.chapters[0].content, initial.content);
+      assert.deepEqual(result.report.sectionsRetained, [1]);
       assert.deepEqual(saved, []);
       assert.deepEqual(phases, ['proposal', 'correction']);
     }

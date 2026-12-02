@@ -5,7 +5,9 @@ import { extractJsonObject } from './workspaceCouncil';
 type Completion = (prompt: string) => Promise<string>;
 type Finding = { order: number; quote: string; problem: string; direction: string };
 type Reading = { order: number; summary: string; findings: Finding[] };
-type EditorialReport = { status: 'passed'; sectionsReviewed: number; passagesRevised: number };
+type RetainedSection = { section: number; reason: string; findings: Finding[] };
+type EditorialReport = { status: 'passed'; sectionsReviewed: number; passagesRevised: number; sectionsRetained?: number[] };
+type ReadingCache = Map<string, { text: string; reading: Reading }>;
 
 export class EditorialHold extends Error {
   constructor(message: string) {
@@ -103,18 +105,20 @@ function severeRepetition(chapters: Chapter[], ignoreNumbers: boolean): Finding[
 
 async function readManuscript(
   chapters: Chapter[], brief: string, mode: string, complete: Completion, onStage: (stage: string) => void,
+  cache: ReadingCache, retained: Map<number, RetainedSection>,
 ): Promise<{ issues: Finding[]; readings: Reading[] }> {
   const nonfiction = ['nonfiction', 'essay'].includes(mode);
   const standard = nonfiction
     ? 'Check for duplicated or formulaic prose, vague claims, generic examples, needless explanation and sections that fail to advance the argument. Respect intentional repetition and the author’s register. Use the supplied text as evidence. Do not guess who wrote it.'
     : editorialStandard;
   const sources = new Map(chapters.map((chapter) => [chapter.order, chapter.content || '']));
-  const pending = chapters.flatMap((chapter) => windows(chapter.content || '').map((text) => ({ chapter, text })));
-  const readings: Reading[] = [];
+  const passages = chapters.flatMap((chapter) => windows(chapter.content || '').map((text, index) =>
+    ({ chapter, text, key: `${chapter.order}:${index}` })));
+  const pending = passages.filter(({ key, text }) => cache.get(key)?.text !== text);
   for (let index = 0; index < pending.length; index += CONCURRENCY) {
     const batch = pending.slice(index, index + CONCURRENCY);
     onStage(`read:${index + 1}/${pending.length}`);
-    readings.push(...await Promise.all(batch.map(async ({ chapter, text }) => {
+    await Promise.all(batch.map(async ({ chapter, text, key }) => {
       const { review, findings: grounded } = await readFindings(complete, `CASPA SECTION EDITOR
 ${standard}
 BOOK FORMAT: ${mode}
@@ -128,9 +132,10 @@ ${text}`, new Map([[chapter.order, text]]), chapter.order);
       if (typeof review.summary !== 'string' || !review.summary.trim() || review.summary.length > 1800) {
         throw new EditorialHold('A section review did not describe what is on the page.');
       }
-      return { order: chapter.order, summary: review.summary, findings: grounded };
-    })));
+      cache.set(key, { text, reading: { order: chapter.order, summary: review.summary, findings: grounded } });
+    }));
   }
+  const readings = passages.map(({ key }) => cache.get(key)!.reading);
 
   onStage('whole-manuscript');
   const sections = chapters.map((chapter) => {
@@ -151,10 +156,13 @@ BOOK FORMAT: ${mode}
 ${nonfiction ? 'Check that the complete reading sequence develops the argument without contradictory claims, repeated sections or questions left unanswered.' : 'Check the complete reading sequence for cumulative tension, changes in character or viewpoint, continuity, duplicated beats, abandoned promises, and an ending that follows from the book.'} Use the actual readings alongside the plan. An open ending can be deliberate. Identify a repairable section and anchor each material finding in a verbatim excerpt supplied for that section. For a missing event, anchor it where the event should be prepared, resolved, or shown.
 Return JSON only: {"findings":[{"section":1,"excerpt":1,"quote":"short verbatim span from this excerpt","problem":"specific inconsistency or weakness","direction":"specific repair"}]}. Use the numbered excerpt that actually supports each finding. If you cannot copy the quote exactly, omit the quote field and keep the section and excerpt numbers. Use an empty findings array when no material issue remains.
 AUTHOR BRIEF: ${brief}
+${retained.size ? `SECTIONS KEPT IN THEIR ORIGINAL WORDING: ${JSON.stringify([...retained.values()])}
+Read across these sections and their neighbours. Decide whether the original creates a material problem for the whole book. A failed edit or a preference for smoother phrasing is not itself a problem. Any remaining material problem must be supported by the supplied excerpts.` : ''}
 SECTIONS IN READING ORDER:
 ${JSON.stringify(sections)}`, sources, undefined, new Map(sections.map(({ section, excerpts }) =>
     [section - 1, excerpts.map(({ text }) => text)])));
-  return { issues: [...bookFindings, ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
+  return { issues: [...bookFindings, ...readings.flatMap((reading) => retained.has(reading.order) ? [] : reading.findings),
+    ...severeRepetition(chapters, !nonfiction)], readings };
 }
 
 class RepairCorrection extends EditorialHold {
@@ -258,20 +266,24 @@ export async function editFullBook(
 ): Promise<{ chapters: Chapter[]; report: EditorialReport }> {
   let chapters = initial;
   let passagesRevised = previouslyRevised;
+  const cache: ReadingCache = new Map();
+  const retained = new Map<number, RetainedSection>();
   if (!chapters.length || chapters.some((chapter) => !chapter.content?.trim())) {
     throw new EditorialHold('A section is still missing. The manuscript was held.');
   }
   for (let round = 0; round <= REVISION_ROUNDS; round++) {
-    const { issues, readings } = await readManuscript(chapters, brief, mode, complete, onStage);
+    const { issues, readings } = await readManuscript(chapters, brief, mode, complete, onStage, cache, retained);
     if (!issues.length) {
-      return { chapters, report: { status: 'passed', sectionsReviewed: chapters.length, passagesRevised } };
+      const sectionsRetained = chapters.filter(({ order }) => retained.has(order)).map(({ order }) => order + 1);
+      return { chapters, report: { status: 'passed', sectionsReviewed: chapters.length, passagesRevised,
+        ...(sectionsRetained.length ? { sectionsRetained } : {}) } };
     }
-    if (round === REVISION_ROUNDS) {
+    const affected = chapters.filter((chapter) => !retained.has(chapter.order) && issues.some((issue) => issue.order === chapter.order));
+    if (round === REVISION_ROUNDS || !affected.length) {
       const sections = [...new Set(issues.map(({ order }) => order + 1))].slice(0, 8).join(', ');
       throw new EditorialHold(`Material editorial issues remain in section(s) ${sections}. The manuscript was held for another review.`);
     }
 
-    const affected = chapters.filter((chapter) => issues.some((issue) => issue.order === chapter.order));
     for (let index = 0; index < affected.length; index += CONCURRENCY) {
       onStage(`revise:${index + 1}/${affected.length}`);
       const batch = await Promise.all(affected.slice(index, index + CONCURRENCY).map(async (chapter) => {
@@ -280,6 +292,9 @@ export async function editFullBook(
         const context = readings.filter(({ order }) => order !== chapter.order
           && (Math.abs(order - chapter.order) === 1 || order === chapters[0].order || order === chapters.at(-1)?.order))
           .map(({ order, summary }) => ({ section: order + 1, summary }));
+        const neighbours = chapters.filter(({ order }) => Math.abs(order - chapter.order) === 1)
+          .map(({ order, content }) => ({ section: order + 1, text: order < chapter.order
+            ? content!.slice(-900) : content!.slice(0, 900) }));
         const prompt = `CASPA PASSAGE EDITOR
 BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
@@ -287,46 +302,53 @@ SECTION ${chapter.order + 1}: ${chapter.title}
 Repair the findings below with the smallest effective changes. Preserve voice, point of view, distinctive imagery, established facts and continuity. For each proposed edit, use the exact finding quote as the anchor wherever possible. Extend it only to make the match unique or repair a sentence boundary. Do not edit unflagged material. Keep distinctive jokes, imagery and character observations unless a finding specifically establishes why they need changing. Do not invent events or background details. Keep dialogue in character. Preserve citations and quoted source material. Do not add factual claims, named sources or citations. Avoid generic embellishment or padding.
 Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Omit unchanged passages from the patches array. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage. Use one replacement for each affected passage. Anchors must never overlap.
 ACTUAL READINGS FROM RELATED SECTIONS: ${JSON.stringify(context)}
+ADJACENT SCENE TEXT: ${JSON.stringify(neighbours)}
 FINDINGS: ${JSON.stringify(related)}
 SECTION TEXT:
 ${text}`;
-        let feedback: Awaited<ReturnType<typeof reviewPreservation>> = [];
-        let correction: RepairCorrection | undefined;
-        for (let reviewed = 0; reviewed < 2;) {
-          const instructions = [prompt];
-          if (feedback.length) {
-            instructions.push(`PRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}
+        try {
+          let feedback: Awaited<ReturnType<typeof reviewPreservation>> = [];
+          let correction: RepairCorrection | undefined;
+          for (let reviewed = 0; reviewed < 2;) {
+            const instructions = [prompt];
+            if (feedback.length) {
+              instructions.push(`PRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}
 Retry against the original section above. The after value shows exactly what failed. Do not repeat that replacement. Preserve the meaning stated in the reason while repairing the finding. Omit the patch if you cannot make an improvement that preserves that meaning.`);
-          }
-          if (correction) instructions.push(correction.instructions);
-          const { patches } = asObject(await complete(instructions.join('\n\n')));
-          let candidate: ReturnType<typeof splice>;
-          try {
-            candidate = splice(text, patches, related, chapter.order + 1);
-            if (candidate.edits.some(({ before, after }) => feedback.some((loss) => loss.before === before && loss.after === after))) {
-              throw new RepairCorrection(
-                `The editor repeated a rejected repair in section ${chapter.order + 1}.`,
-                'The last batch repeated a replacement rejected in PRESERVATION FEEDBACK. Return a different edit that addresses the stated loss, or omit that replacement.',
-              );
             }
-          } catch (error) {
-            if (!(error instanceof RepairCorrection) || correction) throw error;
-            correction = error;
-            continue;
+            if (correction) instructions.push(correction.instructions);
+            const { patches } = asObject(await complete(instructions.join('\n\n')));
+            let candidate: ReturnType<typeof splice>;
+            try {
+              candidate = splice(text, patches, related, chapter.order + 1);
+              if (candidate.edits.some(({ before, after }) => feedback.some((loss) => loss.before === before && loss.after === after))) {
+                throw new RepairCorrection(
+                  `The editor repeated a rejected repair in section ${chapter.order + 1}.`,
+                  'The last batch repeated a replacement rejected in PRESERVATION FEEDBACK. Return a different edit that addresses the stated loss, or omit that replacement.',
+                );
+              }
+            } catch (error) {
+              if (!(error instanceof RepairCorrection) || correction) throw error;
+              correction = error;
+              continue;
+            }
+            const { content, edits } = candidate;
+            feedback = await reviewPreservation(complete, brief, mode, chapter.title, context, edits);
+            reviewed++;
+            if (!feedback.length) {
+              return { chapter: { ...chapter, content, wordCount: words(content), updatedAt: Date.now() }, count: edits.length };
+            }
           }
-          const { content, edits } = candidate;
-          feedback = await reviewPreservation(complete, brief, mode, chapter.title, context, edits);
-          reviewed++;
-          if (!feedback.length) {
-            return { chapter: { ...chapter, content, wordCount: words(content), updatedAt: Date.now() }, count: edits.length };
-          }
+          throw new EditorialHold(`The rewrite still loses essential meaning in section ${chapter.order + 1}. The original passage was kept.`);
+        } catch (error) {
+          if (!(error instanceof EditorialHold)) throw error;
+          retained.set(chapter.order, { section: chapter.order + 1, reason: error.message, findings: related });
+          return { chapter, count: 0 };
         }
-        throw new EditorialHold(`The rewrite still loses essential meaning in section ${chapter.order + 1}. The original passage was kept.`);
       }));
       const replacements = new Map(batch.map((entry) => [entry.chapter.order, entry.chapter]));
       chapters = chapters.map((chapter) => replacements.get(chapter.order) || chapter);
       passagesRevised += batch.reduce((count, entry) => count + entry.count, 0);
-      onRevision(chapters, passagesRevised);
+      if (batch.some(({ count }) => count > 0)) onRevision(chapters, passagesRevised);
     }
   }
   throw new EditorialHold('The editorial assessment could not finish.');
