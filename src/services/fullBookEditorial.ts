@@ -38,6 +38,8 @@ function asObject(raw: string): Record<string, unknown> {
 
 const words = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 
+class FindingCorrection extends EditorialHold {}
+
 function findings(value: unknown, sources: Map<number, string>, defaultOrder?: number): Finding[] {
   if (!Array.isArray(value) || value.length > 12) throw new EditorialHold('The editor returned an invalid list of findings.');
   return value.map((item) => {
@@ -46,10 +48,27 @@ function findings(value: unknown, sources: Map<number, string>, defaultOrder?: n
     const content = sources.get(order);
     if (typeof quote !== 'string' || !quote.trim() || quote.length > 2000 || !content?.includes(quote)
       || typeof problem !== 'string' || !problem.trim() || typeof direction !== 'string' || !direction.trim()) {
-      throw new EditorialHold('The editor returned a finding without a verifiable passage. The draft was held for another review.');
+      throw new FindingCorrection('The editor returned a finding without a verifiable passage. The draft was held for another review.');
     }
     return { order, quote, problem, direction };
   });
+}
+
+async function readFindings(complete: Completion, prompt: string, sources: Map<number, string>, order?: number) {
+  const parse = (review: Record<string, unknown>) => ({
+    review,
+    findings: findings(review.findings, sources, order),
+  });
+  const review = asObject(await complete(prompt));
+  try {
+    return parse(review);
+  } catch (error) {
+    if (!(error instanceof FindingCorrection)) throw error;
+    return parse(asObject(await complete(`${prompt}
+
+FINDING CORRECTION: The previous assessment had a finding without a verifiable passage or a specific problem and repair. Return the complete assessment again in the same JSON format. Preserve material findings that the supplied text supports. Copy each quote as a short, exact, contiguous span from the supplied passage or from an excerpt for the stated section. Keep its punctuation and spacing. Omit a finding if you cannot ground it in the supplied text.
+PREVIOUS FINDINGS: ${JSON.stringify(review.findings)}`)));
+  }
 }
 
 const editorialStandard = `Judge how the writing works. Quote flaws a reader could point to. Check for duplicated or formulaic prose, generic images, identical character voices, explicit explanation of subtext, and empty scene turns. Distinguish intentional repetition, idiolect and formal experiments from accidental patterns. Only flag material problems. Do not guess who wrote the text.`;
@@ -93,7 +112,7 @@ async function readManuscript(
     const batch = pending.slice(index, index + CONCURRENCY);
     onStage(`read:${index + 1}/${pending.length}`);
     readings.push(...await Promise.all(batch.map(async ({ chapter, text }) => {
-      const raw = await complete(`CASPA SECTION EDITOR
+      const { review, findings: grounded } = await readFindings(complete, `CASPA SECTION EDITOR
 ${standard}
 BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
@@ -102,12 +121,11 @@ The focus is what is on the page. ${nonfiction ? 'Summarise the argument, concre
 Return JSON only: {"summary":"what actually happens, in at most 100 words","findings":[{"quote":"verbatim passage","problem":"specific problem","direction":"specific repair"}]}. Use an empty findings array when there are no material problems.
 PATTERN SIGNALS: ${JSON.stringify(signals(text))}
 PASSAGE:
-${text}`);
-      const review = asObject(raw);
+${text}`, new Map([[chapter.order, text]]), chapter.order);
       if (typeof review.summary !== 'string' || !review.summary.trim() || review.summary.length > 1800) {
         throw new EditorialHold('A section review did not describe what is on the page.');
       }
-      return { order: chapter.order, summary: review.summary, findings: findings(review.findings, new Map([[chapter.order, text]]), chapter.order) };
+      return { order: chapter.order, summary: review.summary, findings: grounded };
     })));
   }
 
@@ -123,15 +141,15 @@ ${text}`);
       excerpts: [text.slice(0, 600), text.slice(middle, middle + 480), text.slice(-900)],
     };
   });
-  const book = asObject(await complete(`CASPA WHOLE-BOOK EDITOR
+  const { findings: bookFindings } = await readFindings(complete, `CASPA WHOLE-BOOK EDITOR
 ${standard}
 BOOK FORMAT: ${mode}
 ${nonfiction ? 'Check that the complete reading sequence develops the argument without contradictory claims, repeated sections or questions left unanswered.' : 'Check the complete reading sequence for cumulative tension, changes in character or viewpoint, continuity, duplicated beats, abandoned promises, and an ending that follows from the book.'} Use the actual readings alongside the plan. An open ending can be deliberate. Identify a repairable section and anchor each material finding in a verbatim excerpt supplied for that section. For a missing event, anchor it where the event should be prepared, resolved, or shown.
 Return JSON only: {"findings":[{"section":1,"quote":"verbatim excerpt","problem":"specific inconsistency or weakness","direction":"specific repair"}]}. Use an empty findings array when no material issue remains.
 AUTHOR BRIEF: ${brief}
 SECTIONS IN READING ORDER:
-${JSON.stringify(sections)}`));
-  return { issues: [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
+${JSON.stringify(sections)}`, sources);
+  return { issues: [...bookFindings, ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
 }
 
 class RepairCorrection extends EditorialHold {

@@ -12,6 +12,35 @@ const repair = 'The keeper counted six knocks against the shutter.';
 const finding = { quote: problem, problem: 'The stock phrase flattens the passage.', direction: 'Measure the wait in physical action.' };
 const untouched = 'A green lamp blinked beneath the jetty, once, and went black.';
 
+test('a section finding gets one chance to replace a paraphrase with a source quote', async () => {
+  for (const corrected of [true, false]) {
+    let correctionCalls = 0;
+    const original = section(0, `${untouched}\n\n${problem}`);
+    const saved: string[] = [];
+    const review = editFullBook([original], 'A lighthouse keeper waits.', 'novel', async (prompt) => {
+      if (prompt.startsWith('CASPA SECTION EDITOR')) {
+        const retry = prompt.includes('FINDING CORRECTION');
+        if (retry) correctionCalls++;
+        return JSON.stringify({ summary: 'The keeper waits.', findings: prompt.includes(problem)
+          ? [{ ...finding, quote: retry && corrected ? problem : 'The keeper waited a very long time.' }]
+          : [] });
+      }
+      if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [] });
+      if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) return JSON.stringify({ accepted: true, losses: [] });
+      return JSON.stringify({ patches: [{ before: problem, after: repair }] });
+    }, () => {}, (chapters) => saved.push(chapters[0].content!));
+    if (corrected) {
+      const result = await review;
+      assert.deepEqual(saved, [`${untouched}\n\n${repair}`]);
+      assert.equal(result.report.passagesRevised, 1);
+    } else {
+      await assert.rejects(review, /without a verifiable passage/);
+      assert.deepEqual(saved, []);
+    }
+    assert.equal(correctionCalls, 1);
+  }
+});
+
 test('whole-book findings lead to a bounded repair and a separate reread', async () => {
   const checkpoints: Chapter[][] = [];
   const prompts: string[] = [];
