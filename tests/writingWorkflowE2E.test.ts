@@ -202,6 +202,11 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       await page.waitForFunction(() => document.querySelector('.desk-book-reader h3')?.textContent === 'Safe Harbour');
       assert.match(await readSection(), /recognised his brother/);
       assert.ok(prompts.some((prompt) => prompt.includes('Plan the complete book') && prompt.includes('Requested voice: Dry and intimate.')));
+      const chapterPrompts = prompts.filter((prompt) => prompt.includes('BOOK: The Last Watch') && /^CHAPTER \d+:/m.test(prompt));
+      assert.equal(chapterPrompts.length, 25);
+      assert.ok(chapterPrompts.every((prompt) => prompt.includes('[O’CROWLEY FICTION MASTER CONTROL')
+        && prompt.includes('CASPA FICTION HUMANITY CONTRACT')
+        && prompt.includes('Keep the keeper’s point of view.')));
       assert.ok(prompts.some((prompt) => prompt.startsWith('CASPA PASSAGE EDITOR') && prompt.includes('Keep the keeper’s point of view.')
         && prompt.includes('ACTUAL READINGS FROM RELATED SECTIONS')));
       assert.ok(prompts.filter((prompt) => prompt.startsWith('CASPA WHOLE-BOOK EDITOR')).length >= 2);

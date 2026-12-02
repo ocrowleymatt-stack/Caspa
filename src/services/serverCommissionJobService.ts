@@ -4,6 +4,7 @@ import type { StoryPromise } from '../types/promise';
 import { editFullBook, EditorialHold } from './fullBookEditorial';
 import { createJob, getJob, listRecentJobs, updateJob } from './jobQueueService';
 import { routeAtlasPrompt } from './routerFallbackBridge';
+import { applyWritingCraft, authorialVoiceForMode } from './serverAiHelper';
 
 export interface ServerCommissionBrief {
   title: string;
@@ -222,9 +223,11 @@ ${continuityBefore(working, chapter.order) || '[First chapter]'}
 RULES:
 - The target word count is a production requirement, not a suggestion.
 - Output the finished chapter only; no task notes or word-count commentary.
-${payload.fromBrief ? '- Return the chapter body without repeating the chapter title. Deliver the final turn of the book in the final chapter.' : ''}
+${payload.fromBrief ? '- Follow the author’s requested voice, viewpoint and writing notes. Return the chapter body without repeating the chapter title. Deliver the final turn of the book in the final chapter.' : ''}
 - Preserve continuity and do not reintroduce the whole book at every chapter.
-- Never repeat definitions, drug profiles, frameworks, examples, checklists or tables already owned by another chapter unless a short cross-reference is genuinely necessary.
+${payload.fromBrief && !isNonfiction(brief)
+    ? '- Avoid repeating introductions, scenes or revelations. Let deliberate echoes change meaning as the story develops.'
+    : '- Never repeat definitions, drug profiles, frameworks, examples, checklists or tables already owned by another chapter unless a short cross-reference is genuinely necessary.'}
 - Do not use filler to reach length. Add missing substance instead.
 - Never silently abandon an approved fix or promised topic.
 - Use Markdown headings only where appropriate to this book type.`;
@@ -259,7 +262,9 @@ ${directives.length ? directives.map((d) => `- ${d}`).join('\n') : '- Complete t
 ADD APPROXIMATELY ${targetAdd.toLocaleString()} NEW WORDS OF GENUINELY USEFUL MATERIAL.
 - Return ONLY the new material to append, not the original chapter.
 - Do not repeat, recap or paraphrase material already present or material assigned to another chapter.
-- Prefer missing explanation, practical detail, worked examples, distinctions, cautions, decision aids, evidence-aware context, tables/boxes/figures, and reader questions that materially improve this chapter.
+${payload.fromBrief && !isNonfiction(brief)
+    ? '- Follow the author’s voice and writing notes. Develop an underwritten scene through choices, consequences or earned revelation. Carry the events and viewpoint into the next chapter without adding a new subplot to fill space.'
+    : '- Prefer missing explanation, practical detail, worked examples, distinctions, cautions, decision aids, evidence-aware context, tables/boxes/figures, and reader questions that materially improve this chapter.'}
 - Do not invent evidence or citations. Omit unsupported high-stakes specifics rather than inserting placeholders.
 - Make the addition read as a natural continuation of this chapter, with headings only when useful.
 - Aim for ${Math.round(targetAdd * 0.95).toLocaleString()}–${Math.round(targetAdd * 1.15).toLocaleString()} new words.
@@ -449,6 +454,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
 
   try {
     const payload = job.input as unknown as ServerCommissionPayload;
+    const writingVoice = payload.fromBrief ? authorialVoiceForMode(payload.brief.mode) : 'none';
     const existingCheckpoint = job.checkpoint as unknown as Checkpoint | undefined;
     let working = existingCheckpoint?.chapters?.length ? existingCheckpoint.chapters : [...payload.chapters].sort((a, b) => a.order - b.order);
     const completedOrders = new Set<number>(existingCheckpoint?.completedOrders || []);
@@ -470,7 +476,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
       const chapter = targets[index];
       const pct = 15 + Math.round(((index + 1) / Math.max(1, targets.length)) * 62);
       updateJob(jobId, { status: 'running', stage: `writing:${chapter.order + 1}:${chapter.title}:${totalWords(working)}/${fullTarget}-words`, progress: pct });
-      const prompt = chapterPrompt(payload, working, chapter, chapterTarget);
+      const prompt = applyWritingCraft(chapterPrompt(payload, working, chapter, chapterTarget), writingVoice);
       const maxTokens = Math.min(16000, Math.max(2500, Math.ceil(chapterTarget * 1.65)));
       const content = await callAiWithRetry(prompt, maxTokens, Boolean(payload.autoResearch && isNonfiction(payload.brief)), 2, 'balanced', 'creative');
       working = working.map((c) => c.order === chapter.order ? {
@@ -517,7 +523,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
           const additions = await Promise.all(batch.map(async ({ chapter, deficit }) => {
             const stillNeeded = Math.max(350, recoveryGoal - beforeBatchWords);
             const addWords = Math.min(Math.max(share, deficit), Math.max(650, Math.ceil(stillNeeded / Math.max(1, batch.length))));
-            const prompt = expansionPrompt(payload, snapshot, chapter, addWords);
+            const prompt = applyWritingCraft(expansionPrompt(payload, snapshot, chapter, addWords), writingVoice);
             const maxTokens = Math.min(6500, Math.max(1200, Math.ceil(addWords * 1.45)));
             const addition = await callAiWithRetry(prompt, maxTokens, false, 2, 'speed', 'creative');
             return { order: chapter.order, addition };
