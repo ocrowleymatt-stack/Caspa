@@ -128,28 +128,18 @@ jobs:
              }
              echo 'Authenticated build fingerprint matches deployed commit.'"
 
-      - name: Verify sanitised public Caspa endpoints
+      - name: Verify CASPA password gate
         shell: bash
         run: |
-          sleep 2
-          HEALTH=$(curl -fsS "https://caspa.ocrowley.com/health")
-          echo "$HEALTH" | grep -q '"status":"ok"' || {
-            echo "::error::Public /health is not healthy."
-            exit 1
-          }
-          DOCTOR=$(curl -fsS "https://caspa.ocrowley.com/api/doctor")
-          echo "$DOCTOR" | grep -q '"success":true' || {
-            echo "::error::Public /api/doctor is not serving Caspa."
-            echo "$DOCTOR" | head -c 800
-            exit 1
-          }
-          echo "$DOCTOR" | grep -q '"ready"' || {
-            echo "::error::Public /api/doctor is missing readiness."
-            echo "$DOCTOR" | head -c 800
-            exit 1
-          }
-          echo "$DOCTOR" | grep -q '"service"\|"gitSha"\|"builtAt"\|"aiProviders"\|"storage"' && {
-            echo "::error::Public /api/doctor leaked deployment internals."
-            exit 1
-          }
-          echo "Public Caspa is healthy and sanitised; private fingerprint verification passed on-host."
+          headers=$(mktemp)
+          trap 'rm -f "$headers"' EXIT
+          for path in / /health /api/doctor /api/v2/me; do
+            status=$(curl --silent --show-error --max-time 15 \
+              --dump-header "$headers" --output /dev/null \
+              --write-out '%{http_code}' "https://caspa.ocrowley.com$path")
+            if [[ "$status" != 401 ]] || ! grep -Eiq '^WWW-Authenticate: Basic realm="CASPA"' "$headers"; then
+              echo "::error::Expected the CASPA password challenge on $path (received HTTP $status)."
+              exit 1
+            fi
+          done
+          echo 'The public CASPA desk and API require sign-in. The on-host deployment verified readiness and the build fingerprint.'

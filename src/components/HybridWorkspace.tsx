@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowLeft, BookOpen, Check, Feather, FileClock, HelpCircle, Loader, Save, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, ArrowRight, BookOpen, Check, Feather, FileClock, HelpCircle, Loader, Save, ShieldCheck, Upload } from 'lucide-react';
 import { contextualTools } from '../services/hybridWorkflow';
 import {
   DESK_STAGES,
@@ -24,13 +24,13 @@ type Version = {
 };
 
 const FORMATS = [
-  { id: 'novel', label: 'Fiction', note: 'Novels and short fiction' },
-  { id: 'nonfiction', label: 'Non-fiction', note: 'Ideas, argument, evidence' },
-  { id: 'essay', label: 'Essay', note: 'Focused long-form' },
-  { id: 'poetry', label: 'Poetry', note: 'Sequence, image, voice' },
-  { id: 'script', label: 'Script', note: 'Stage or screen' },
-  { id: 'picture', label: 'Picture book', note: 'Page turns and rhythm' },
-  { id: 'adaptation', label: 'Adaptation', note: 'A source already exists' },
+  { id: 'novel', label: 'Fiction' },
+  { id: 'nonfiction', label: 'Non-fiction' },
+  { id: 'essay', label: 'Essay' },
+  { id: 'poetry', label: 'Poetry' },
+  { id: 'script', label: 'Script' },
+  { id: 'picture', label: 'Picture book' },
+  { id: 'adaptation', label: 'Adaptation' },
 ] as const;
 
 function activeProjectHeader(): Record<string, string> {
@@ -122,6 +122,7 @@ export default function HybridWorkspace() {
   const [recoveryAvailable, setRecoveryAvailable] = useState(false);
   const fileInput = useRef<HTMLInputElement>(null);
   const manuscriptInput = useRef<HTMLInputElement>(null);
+  const libraryImportInput = useRef<HTMLInputElement>(null);
   const reportRef = useRef<HTMLElement | null>(null);
   const knownVersion = useRef(0);
   const knownProjectRevision = useRef(0);
@@ -249,6 +250,7 @@ export default function HybridWorkspace() {
   };
 
   const openProject = async (project: WorkspaceProject, nextStage: DeskStage = 'Draft') => {
+    setShowNewProject(false);
     await loadProject(project, nextStage);
   };
 
@@ -303,7 +305,7 @@ export default function HybridWorkspace() {
         }),
       });
       setProjects((current) => [project, ...current]);
-      setShowNewProject(false); setNewTitle(''); setNewIdea(''); setNewTarget('');
+      setNewTitle(''); setNewIdea(''); setNewTarget('');
       setNewVoice(''); setNewAudience(''); setNewWritingNotes('');
       setMessage('Project ready. The page is empty until you write, paste, or ask Caspa.');
       await openProject(project, buildFullBook ? 'Finish' : 'Idea');
@@ -351,6 +353,45 @@ export default function HybridWorkspace() {
       }
     } catch (error) {
       handleConflict(error, 'Could not open that file.');
+    } finally { setBusy(false); }
+  };
+
+  const importBook = async (file: File | undefined) => {
+    if (!file || busy) return;
+    setBusy(true);
+    let projectCreated = false;
+    try {
+      if (!/\.(txt|md|markdown)$/i.test(file.name)) throw new Error('Choose a plain text or Markdown manuscript.');
+      const source = await readIngestFile(file, { preserveFullText: true });
+      if (!source.text.trim()) throw new Error('The manuscript is empty.');
+      const title = file.name.replace(/\.[^.]+$/, '').trim() || 'Untitled manuscript';
+      const created: WorkspaceProject = await api('/api/projects', {
+        method: 'POST',
+        body: JSON.stringify({
+          projectKey: `hybrid-import-${crypto.randomUUID()}`,
+          title,
+          mode: newMode,
+          state: { brief: { title, mode: newMode, idea: '' }, ingest: { sources: [] } },
+        }),
+      });
+      projectCreated = true;
+      setProjects((current) => [created, ...current]);
+      const id = encodeURIComponent(created.id);
+      const attached = await api(`/api/v2/projects/${id}/ingest`, {
+        method: 'POST',
+        headers: { 'If-Match': `"${created.revision}"` },
+        body: JSON.stringify({ ...source, filename: file.name, title: file.name, revision: created.revision }),
+      });
+      await api(`/api/v2/projects/${id}/versions`, {
+        method: 'POST',
+        body: JSON.stringify({ name: `Imported · ${file.name}`, trigger: 'ingest-promoted',
+          content: source.text, sourceVersionId: null, expectedSourceVersionId: null }),
+      });
+      await openProject(attached.project, 'Draft');
+      setMessage('Manuscript imported and saved as version 1.');
+    } catch (error) {
+      handleConflict(error, 'Could not import the manuscript.');
+      if (projectCreated) setMessage('The project was created, but the import did not finish. Open the project to retry.');
     } finally { setBusy(false); }
   };
 
@@ -730,14 +771,15 @@ export default function HybridWorkspace() {
     : (fullBookJob?.progress || 0) >= 80 ? 'Completing the full draft'
     : (fullBookJob?.progress || 0) >= 15 ? 'Writing the book' : 'Planning the book';
 
+  const inLibrary = stage === 'Library' || !selected;
+
   return (
-    <div className="hybrid-workspace caspa-desk">
+    <div className={`hybrid-workspace caspa-desk${inLibrary ? ' caspa-home' : ''}`}>
       <header className="hybrid-header desk-header">
         <div className="desk-brand">
           <span className="desk-mark"><Feather size={16} /></span>
           <div>
-            <div className="eyebrow">Caspa</div>
-            <h1>Writing desk</h1>
+            <h1>{inLibrary ? 'CASPA' : 'Writing desk'}</h1>
           </div>
         </div>
         <div className="desk-header-actions">
@@ -746,7 +788,7 @@ export default function HybridWorkspace() {
         </div>
       </header>
 
-      {selected && (
+      {selected && !inLibrary && (
         <div className="desk-status" data-testid="desk-status">
           <span><strong>{selected.title}</strong></span>
           <span>{wordCount.toLocaleString()} words</span>
@@ -756,8 +798,8 @@ export default function HybridWorkspace() {
         </div>
       )}
 
-      <nav className="desk-rail" aria-label="Project workflow">
-        {DESK_STAGES.map((item, index) => (
+      {!inLibrary && <nav className="desk-rail" aria-label="Project workflow">
+        {DESK_STAGES.map((item) => (
           <button
             key={item}
             type="button"
@@ -766,11 +808,11 @@ export default function HybridWorkspace() {
             className={stage === item ? 'is-active' : ''}
             data-testid={`desk-stage-${item.toLowerCase()}`}
           >
-            <span>{stageComplete[item] ? <Check size={12} /> : index + 1}</span>
+            {stageComplete[item] && <Check size={12} aria-label="Complete" />}
             {item}
           </button>
         ))}
-      </nav>
+      </nav>}
 
       {helpOpen && (
         <aside className="literary-card desk-help" data-testid="desk-help">
@@ -784,73 +826,75 @@ export default function HybridWorkspace() {
       {conflict && <div className="desk-banner is-conflict" role="alert">{conflict} <button type="button" className="desk-ghost" onClick={() => void reloadProject()}>Reload project</button></div>}
 
       <main className="hybrid-main desk-main">
-        {stage === 'Library' || !selected ? (
+        {inLibrary ? (
           <div className="desk-library">
             <div className="desk-library-head">
-              <div>
-                <p className="eyebrow">Your desk</p>
-                <h2>Your work</h2>
-                <p className="desk-muted">Open a book, or start from a sentence.</p>
-              </div>
-              <div className="desk-row">
-                <button type="button" className="desk-ghost" onClick={() => { setShowNewProject(true); setActiveTool(null); }}>New book</button>
-                <button type="button" className="desk-ghost" onClick={() => { setShowNewProject(true); fileInput.current?.click(); }}>Open a file</button>
-              </div>
+              <h2>Writing desk</h2>
+              <button type="button" className="desk-ghost desk-home-import" disabled={busy} onClick={() => libraryImportInput.current?.click()}>
+                <Upload size={16} /> Import manuscript
+              </button>
             </div>
-
-            {showNewProject && (
-              <section className="literary-card" data-testid="new-project-form">
-                <p className="eyebrow">New project</p>
-                <h3>What are you making?</h3>
-                <div className="desk-formats">
-                  {FORMATS.map((item) => (
-                    <button key={item.id} type="button" className={newMode === item.id ? 'is-active' : ''} aria-pressed={newMode === item.id} onClick={() => setNewMode(item.id)}>
-                      <strong>{item.label}</strong>
-                      <span>{item.note}</span>
+            <div className="desk-home-grid">
+              <div>
+                {showNewProject && (
+                  <section className="literary-card" data-testid="new-project-form">
+                    <h3>Start a book</h3>
+                    <label className="desk-field">Working title
+                      <input aria-label="New project title" value={newTitle} onChange={(event) => setNewTitle(event.target.value)} placeholder="Optional" />
+                    </label>
+                    <label className="desk-field">Book brief
+                      <textarea aria-label="Rough project idea" value={newIdea} onChange={(event) => setNewIdea(event.target.value)} placeholder="What do you want this book to be about?" />
+                    </label>
+                    <div className="desk-brief-fields">
+                      <label className="desk-field">Format
+                        <select value={newMode} onChange={(event) => setNewMode(event.target.value)}>
+                          {FORMATS.map((item) => <option key={item.id} value={item.id}>{item.label}</option>)}
+                        </select>
+                      </label>
+                      <label className="desk-field">Target words (optional)
+                        <input type="number" aria-label="Target words" min={500} max={120000} step={1} value={newTarget} onChange={(event) => setNewTarget(event.target.value)} />
+                      </label>
+                    </div>
+                    <details className="desk-writing-brief">
+                      <summary>Voice, readers and writing notes (optional)</summary>
+                      <div className="desk-brief-fields">
+                        <label className="desk-field">Voice or tone
+                          <input value={newVoice} onChange={(event) => setNewVoice(event.target.value)} maxLength={2000} placeholder="e.g. Dry, observant, sparing with adjectives" />
+                        </label>
+                        <label className="desk-field">Intended readers
+                          <input value={newAudience} onChange={(event) => setNewAudience(event.target.value)} maxLength={500} />
+                        </label>
+                      </div>
+                      <label className="desk-field">Writing notes
+                        <textarea value={newWritingNotes} onChange={(event) => setNewWritingNotes(event.target.value)} maxLength={2500} placeholder="Point of view, things to keep, or things to avoid" />
+                      </label>
+                    </details>
+                    <div className="desk-row">
+                      <button type="button" className="desk-primary" disabled={busy} onClick={() => void createNewProject(true)}>Build full book <ArrowRight size={16} /></button>
+                      <button type="button" className="desk-ghost" disabled={busy} onClick={() => void createNewProject()}>Create project</button>
+                    </div>
+                  </section>
+                )}
+                {!showNewProject && (
+                  <button type="button" className="desk-primary" onClick={() => { setShowNewProject(true); setActiveTool(null); }}>New book</button>
+                )}
+              </div>
+              <section className="desk-home-projects" aria-labelledby="desk-projects-heading">
+                <h3 id="desk-projects-heading">Your manuscripts</h3>
+                <div className="hybrid-library-grid">
+                  {projects.map((project) => (
+                    <button className="hybrid-project-card literary-card" key={project.id} onClick={() => void openProject(project)}>
+                      <BookOpen size={18} aria-hidden="true" />
+                      <div>
+                        <h3>{project.title}</h3>
+                        <span className="desk-muted">{FORMATS.find((item) => item.id === project.mode)?.label || project.mode} · {new Date(project.updatedAt).toLocaleDateString('en-GB')}</span>
+                      </div>
+                      <ArrowRight size={16} aria-hidden="true" />
                     </button>
                   ))}
-                </div>
-                <label className="desk-field">Working title
-                  <input aria-label="New project title" value={newTitle} onChange={(event) => setNewTitle(event.target.value)} placeholder="Optional — Caspa can derive one" />
-                </label>
-                <label className="desk-field">A sentence, note, or half-formed thought
-                  <textarea aria-label="Rough project idea" value={newIdea} onChange={(event) => setNewIdea(event.target.value)} placeholder="Paste or type the rough idea here…" />
-                </label>
-                <label className="desk-field">Target words (optional)
-                  <input type="number" aria-label="Target words" min={500} max={120000} step={1} value={newTarget} onChange={(event) => setNewTarget(event.target.value)} />
-                </label>
-                <details className="desk-writing-brief">
-                  <summary>Voice, readers and writing notes (optional)</summary>
-                  <div className="desk-brief-fields">
-                    <label className="desk-field">Voice or tone
-                      <input value={newVoice} onChange={(event) => setNewVoice(event.target.value)} maxLength={2000} placeholder="e.g. Dry, observant, sparing with adjectives" />
-                    </label>
-                    <label className="desk-field">Intended readers
-                      <input value={newAudience} onChange={(event) => setNewAudience(event.target.value)} maxLength={500} />
-                    </label>
-                  </div>
-                  <label className="desk-field">Writing notes
-                    <textarea value={newWritingNotes} onChange={(event) => setNewWritingNotes(event.target.value)} maxLength={2500} placeholder="Point of view, things to keep, or things to avoid" />
-                  </label>
-                </details>
-                <div className="desk-row">
-                  <button type="button" className="desk-primary" disabled={busy} onClick={() => void createNewProject(true)}>Build full book</button>
-                  <button type="button" className="desk-ghost" disabled={busy} onClick={() => void createNewProject()}>Create project</button>
-                  <button type="button" className="desk-ghost" onClick={() => fileInput.current?.click()}>Attach a file</button>
+                  {!projects.length && !busy && <p className="desk-muted">No manuscripts yet.</p>}
                 </div>
               </section>
-            )}
-
-            <div className="hybrid-library-grid">
-              {projects.map((project) => (
-                <button className="hybrid-project-card literary-card" key={project.id} onClick={() => void openProject(project)}>
-                  <BookOpen size={18} />
-                  <h3>{project.title}</h3>
-                  <div className="desk-muted">{FORMATS.find((item) => item.id === project.mode)?.label || project.mode}</div>
-                  <div className="desk-muted">{new Date(project.updatedAt).toLocaleDateString()}</div>
-                </button>
-              ))}
-              {!projects.length && !busy && <div className="literary-card desk-empty">Your desk is clear. Start with a sentence.</div>}
             </div>
           </div>
         ) : (
@@ -1254,6 +1298,11 @@ export default function HybridWorkspace() {
           </>
         )}
       </main>
+      <input ref={libraryImportInput} aria-label="Import manuscript from the library" type="file" className="sr-only" accept=".txt,.md,.markdown" onChange={(event) => {
+        const file = event.currentTarget.files?.[0];
+        event.currentTarget.value = '';
+        void importBook(file);
+      }} />
       <input ref={manuscriptInput} aria-label="Import manuscript file" type="file" className="sr-only" accept=".txt,.md,.markdown" onChange={(event) => {
         const file = event.currentTarget.files?.[0];
         event.currentTarget.value = '';
