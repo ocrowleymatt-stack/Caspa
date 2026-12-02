@@ -11,7 +11,11 @@ ok() { echo "OK: $1"; }
 evaluate_conf() {
   local conf="$1"
   [[ -f "$conf" ]] || fail "nginx conf not found: $conf"
-  node --experimental-strip-types "$ROOT/src/services/nginxIdentityPolicy.ts" "$conf"
+  [[ "$conf" = /* ]] || conf="$PWD/$conf"
+  (
+    cd "$ROOT"
+    node --import tsx "$ROOT/src/services/nginxIdentityPolicy.ts" "$conf"
+  )
 }
 
 if [[ -n "${VERIFY_NGINX_CONF:-}" ]]; then

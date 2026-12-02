@@ -1,2 +1,2 @@
-release-caspa-78a3457064710dab6b669250f1d8f04f0a20ae94
-reason: deploy the verified CASPA Writing Desk release from PR #77
+release-caspa-preflight-6dcb70360217c83d1b4804f7c5d9373142200cd0
+reason: retry the verified PR #77 release with the installed TypeScript preflight runner
