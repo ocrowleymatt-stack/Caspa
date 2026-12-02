@@ -305,6 +305,9 @@
   --caspa-primary: #226095;
   --caspa-accent: #226095;
   --caspa-border: #a9b7c8;
+  --caspa-field-bg: #fff;
+  --caspa-field-border: #a9b7c8;
+  --caspa-placeholder: #596a7d;
   --contrast-body: #182532;
   --contrast-text: #182532;
   --contrast-muted: #485b70;
@@ -366,13 +369,6 @@
   color: #182532;
   background: #fff;
   font: inherit;
-}
-@layer base {
-  #root .caspa-home .desk-field :is(input, textarea, select) {
-    background: #fff !important;
-    border-color: var(--caspa-border) !important;
-  }
-  #root .caspa-home .desk-field :is(input, textarea)::placeholder { color: #596a7d !important; }
 }
 .caspa-home .desk-field textarea { min-height: 124px; resize: vertical; }
 .caspa-home .desk-field select option { background: #fff !important; color: #182532 !important; }
@@ -656,9 +652,9 @@
   }
 
   #root :where(input,textarea,select):not(.manuscript-page):not(.manuscript-page *):not(.paper-preview *) {
-    background: #100f19 !important;
+    background: var(--caspa-field-bg, #100f19) !important;
     color: var(--caspa-text) !important;
-    border-color: rgba(212,166,255,.26) !important;
+    border-color: var(--caspa-field-border, rgba(212,166,255,.26)) !important;
     box-shadow: none !important;
   }
 
@@ -669,7 +665,7 @@
   }
 
   #root :where(input,textarea)::placeholder {
-    color: #83798f !important;
+    color: var(--caspa-placeholder, #83798f) !important;
   }
 
   #root button:not(.manuscript-page *) {
