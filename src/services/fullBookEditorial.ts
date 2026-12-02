@@ -144,10 +144,14 @@ function splice(text: string, changes: unknown, related: Finding[], section: num
   if (!Array.isArray(changes) || !changes.length || changes.length > 12) {
     throw new EditorialHold(`The editor supplied no usable repairs for section ${section}.`);
   }
-  const edits = changes.map((change) => {
+  const edits: { start: number; end: number; after: string }[] = [];
+  for (const change of changes) {
     const { before, after } = (change || {}) as Record<string, unknown>;
-    if (typeof before !== 'string' || typeof after !== 'string' || !before.trim() || before === after
-      || before.length > 2500 || after.length > 4500 || /^(?:#{1,3}\s+|chapter\s+\d+)/im.test(after)) {
+    if (typeof before !== 'string' || typeof after !== 'string' || !before.trim()) {
+      throw new EditorialHold(`The editor returned an invalid repair for section ${section}.`);
+    }
+    if (before === after) continue;
+    if (before.length > 2500 || after.length > 4500 || /^(?:#{1,3}\s+|chapter\s+\d+)/im.test(after)) {
       throw new EditorialHold(`The editor returned an invalid repair for section ${section}.`);
     }
     if (!related.some(({ quote }) => before.includes(quote))) {
@@ -160,8 +164,12 @@ function splice(text: string, changes: unknown, related: Finding[], section: num
     if (start < 0 || text.indexOf(before, start + 1) !== -1) {
       throw new EditorialHold(`A repair anchor in section ${section} is missing or ambiguous.`);
     }
-    return { start, end: start + before.length, after };
-  }).sort((a, b) => b.start - a.start);
+    edits.push({ start, end: start + before.length, after });
+  }
+  if (!edits.length) {
+    throw new EditorialHold(`The editor supplied no usable repairs for section ${section}.`);
+  }
+  edits.sort((a, b) => b.start - a.start);
 
   let revised = text;
   let boundary = text.length;
@@ -253,7 +261,7 @@ BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
 SECTION ${chapter.order + 1}: ${chapter.title}
 Repair the findings below with the smallest effective changes. Preserve voice, point of view, distinctive imagery, established facts and continuity. For each proposed edit, use the exact finding quote as the anchor wherever possible. Extend it only to make the match unique or repair a sentence boundary. Do not edit unflagged material. Keep distinctive jokes, imagery and character observations unless a finding specifically establishes why they need changing. Do not invent events or background details. Keep dialogue in character. Preserve citations and quoted source material. Do not add factual claims, named sources or citations. Avoid generic embellishment or padding.
-Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage. Use one replacement for each affected passage. Anchors must never overlap.
+Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Omit unchanged passages from the patches array. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage. Use one replacement for each affected passage. Anchors must never overlap.
 ACTUAL READINGS FROM RELATED SECTIONS: ${JSON.stringify(context)}
 FINDINGS: ${JSON.stringify(related)}
 SECTION TEXT:
