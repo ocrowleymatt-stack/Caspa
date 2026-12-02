@@ -6,7 +6,7 @@
  */
 
 /** Prefer host/local routes when configured, then direct cloud providers. */
-export const AI_PROVIDERS = ['unified', 'ollama', 'grok', 'openai', 'claude', 'gemini', 'venice'] as const;
+export const AI_PROVIDERS = ['unified', 'ollama', 'grok', 'openai', 'claude', 'gemini', 'venice', 'hetzner'] as const;
 export type AiProvider = (typeof AI_PROVIDERS)[number];
 
 /** Env var names (server + Vite aliases) that configure each provider. */
@@ -18,6 +18,7 @@ export const AI_PROVIDER_ENV_KEYS: Record<string, string[]> = {
   claude: ['ANTHROPIC_API_KEY', 'VITE_ANTHROPIC_API_KEY'],
   gemini: ['GEMINI_API_KEY', 'VITE_GEMINI_API_KEY'],
   venice: ['VENICE_API_KEY', 'VITE_VENICE_API_KEY'],
+  hetzner: ['HETZNER_INFERENCE_TOKEN'],
 };
 
 /** True when at least one of a provider's API keys / URL is present in the env. */

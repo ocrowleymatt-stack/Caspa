@@ -41,6 +41,7 @@ function buildReadiness(snapshot: {
   openaiConfigured: boolean;
   anthropicConfigured: boolean;
   grokConfigured: boolean;
+  hetznerConfigured: boolean;
   unifiedConfigured: boolean;
   unifiedAvailable: boolean;
   ollamaAvailable: boolean;
@@ -57,7 +58,8 @@ function buildReadiness(snapshot: {
     snapshot.geminiConfigured ||
     snapshot.openaiConfigured ||
     snapshot.anthropicConfigured ||
-    snapshot.grokConfigured;
+    snapshot.grokConfigured ||
+    snapshot.hetznerConfigured;
 
   const anyAi =
     anyCloudAi || snapshot.ollamaAvailable || (snapshot.unifiedConfigured && snapshot.unifiedAvailable);
@@ -125,6 +127,7 @@ export async function getDoctorSnapshot() {
   const anthropicConfigured = Boolean(process.env.ANTHROPIC_API_KEY || process.env.VITE_ANTHROPIC_API_KEY);
   const grokConfigured = Boolean(process.env.GROK_API_KEY || process.env.XAI_API_KEY || process.env.VITE_GROK_API_KEY);
   const veniceConfigured = Boolean(process.env.VENICE_API_KEY || process.env.VITE_VENICE_API_KEY);
+  const hetznerConfigured = Boolean(process.env.HETZNER_INFERENCE_TOKEN?.trim());
   const usingDefaultDataDir = !process.env.CASPA_DATA_DIR;
 
   const readiness = buildReadiness({
@@ -133,6 +136,7 @@ export async function getDoctorSnapshot() {
     openaiConfigured,
     anthropicConfigured,
     grokConfigured,
+    hetznerConfigured,
     unifiedConfigured: unified.configured,
     unifiedAvailable: unified.available,
     ollamaAvailable: ollama.available,
@@ -167,6 +171,7 @@ export async function getDoctorSnapshot() {
       anthropicConfigured,
       grokConfigured,
       veniceConfigured,
+      hetznerConfigured,
       unifiedRouter: { configured: unified.configured, available: unified.available },
       ollama,
       liveWebSearchConfigured: grokConfigured,
