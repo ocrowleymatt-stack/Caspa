@@ -60,4 +60,11 @@ jobs:
                   print(cmd, 'root' if values[-1] == '/' else 'auth outpost' if 'outpost.goauthentik.io' in raw else '[other location]')
               else:
                   print(cmd, 'enabled' if first != 'off' else 'off')
+          print('Global nginx auth_request directives:', len(re.findall(r'^\s*auth_request\s+[^;]+;', nginx, re.M)))
+          print('Global nginx trusted identity assignments:', len(re.findall(r'^\s*(?:auth_request_set|proxy_set_header)\s+[^;]*(?:authentik_uid|ak_uid|X-Authentik-Uid)[^;]*;', nginx, re.M | re.I)))
+          for unit in ['caspa-staging-edge','caspa-staging','authentik','nginx']:
+              state = subprocess.run(['systemctl','is-active',unit],capture_output=True,text=True).stdout.strip()
+              print(unit, 'active' if state == 'active' else 'inactive or absent')
+          sockets = subprocess.run(['ss','-ltn'],capture_output=True,text=True,check=True).stdout
+          print('Expected Authentik outpost port 9020 listening:', bool(re.search(r':9020\s',sockets)))
           PY
