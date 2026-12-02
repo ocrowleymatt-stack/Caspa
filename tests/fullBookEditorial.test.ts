@@ -64,6 +64,7 @@ test('the ferry-office rewrite retries from the original when the stakes disappe
   const sources = [section(0, original)];
   const checkpoints: string[] = [];
   let reviews = 0;
+  let retries = 0;
   const result = await editFullBook(sources, 'Mara misreads her brother’s intention.', 'novel', async (prompt) => {
     if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({
       summary: 'Mara sees the ticket and realises her brother intends to return.',
@@ -79,6 +80,10 @@ test('the ferry-office rewrite retries from the original when the stakes disappe
     }
     if (prompt.includes('PRESERVATION FEEDBACK')) {
       assert.match(prompt, /Restore the burden he leaves Mara/);
+      assert.ok(prompt.includes(JSON.stringify(smooth)));
+      retries++;
+      if (retries === 1) return JSON.stringify({ patches: [{ before: original, after: smooth }] });
+      assert.match(prompt, /last batch repeated a replacement/);
       return JSON.stringify({ patches: [
         { before: original, after: repaired },
         { before: 'She drew the key back.', after: 'She drew the key back.' },
@@ -88,6 +93,7 @@ test('the ferry-office rewrite retries from the original when the stakes disappe
   }, () => {}, (chapters) => checkpoints.push(chapters[0].content));
 
   assert.equal(reviews, 2);
+  assert.equal(retries, 2);
   assert.equal(result.report.passagesRevised, 1);
   assert.equal(result.chapters[0].content, repaired);
   assert.deepEqual(checkpoints, [repaired]);

@@ -203,7 +203,7 @@ async function reviewPreservation(
   complete: Completion, brief: string, mode: string, section: string,
   context: { section: number; summary: string }[],
   edits: ReturnType<typeof splice>['edits'],
-): Promise<string[]> {
+): Promise<{ before: string; after: string; quote: string; reason: string }[]> {
   const verdict = asObject(await complete(`CASPA EDIT PRESERVATION REVIEW
 Take a fresh editorial reading of these actual changes. Prioritise the author's brief. For each change, compare what a reader can infer before and after, including the surrounding text. Reject loss or distortion of character motivation, practical stakes, relationship pressure, plot causality, distinctive voice, or the setup and payoff of a turn. For nonfiction, check meaning, qualifications, facts, quotations and attribution. Accept equivalent meaning conveyed through action, image or dialogue. A shorter or smoother passage is no justification for a loss. Reject invented events, motives or biographical details, or replacing a distinctive observation with generic wording. An explanation can be removed when the same meaning remains apparent in the action or dialogue.
 Return JSON only: {"accepted":true,"losses":[]} when nothing essential was lost. Otherwise return {"accepted":false,"losses":[{"edit":1,"quote":"exact words from that edit's before text","reason":"what essential meaning was lost and why it matters"}]}. Number edits from 1.
@@ -222,7 +222,8 @@ CHANGES: ${JSON.stringify(edits)}`));
       || !edits[edit - 1]?.before.includes(quote) || typeof reason !== 'string' || !reason.trim()) {
       throw new EditorialHold('The preservation reviewer returned an ungrounded verdict.');
     }
-    return `Preserve what this passage establishes: ${JSON.stringify(quote)}. ${reason}`;
+    const { before, after } = edits[edit - 1];
+    return { before, after, quote, reason };
   });
 }
 
@@ -266,18 +267,25 @@ ACTUAL READINGS FROM RELATED SECTIONS: ${JSON.stringify(context)}
 FINDINGS: ${JSON.stringify(related)}
 SECTION TEXT:
 ${text}`;
-        let feedback: string[] = [];
+        let feedback: Awaited<ReturnType<typeof reviewPreservation>> = [];
         let correction: RepairCorrection | undefined;
         for (let reviewed = 0; reviewed < 2;) {
           const instructions = [prompt];
           if (feedback.length) {
-            instructions.push(`PRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}\nRetry against the original section above.`);
+            instructions.push(`PRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}
+Retry against the original section above. The after value shows exactly what failed. Do not repeat that replacement. Preserve the meaning stated in the reason while repairing the finding. Omit the patch if you cannot make an improvement that preserves that meaning.`);
           }
           if (correction) instructions.push(correction.instructions);
           const { patches } = asObject(await complete(instructions.join('\n\n')));
           let candidate: ReturnType<typeof splice>;
           try {
             candidate = splice(text, patches, related, chapter.order + 1);
+            if (candidate.edits.some(({ before, after }) => feedback.some((loss) => loss.before === before && loss.after === after))) {
+              throw new RepairCorrection(
+                `The editor repeated a rejected repair in section ${chapter.order + 1}.`,
+                'The last batch repeated a replacement rejected in PRESERVATION FEEDBACK. Return a different edit that addresses the stated loss, or omit that replacement.',
+              );
+            }
           } catch (error) {
             if (!(error instanceof RepairCorrection) || correction) throw error;
             correction = error;
