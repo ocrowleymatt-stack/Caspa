@@ -299,6 +299,106 @@
 .desk-formats button { border-radius: 12px; text-align: left; min-height: 84px; }
 .desk-formats span { display: block; color: #a99b89; font-size: 11px; }
 
+.caspa-home {
+  color-scheme: light;
+  --caspa-text: #182532;
+  --caspa-primary: #226095;
+  --caspa-accent: #226095;
+  --caspa-border: #a9b7c8;
+  --contrast-body: #182532;
+  --contrast-text: #182532;
+  --contrast-muted: #485b70;
+  --contrast-button-text: #254563;
+  --contrast-button-disabled-text: #485b70;
+  --contrast-button-disabled-bg: #e5ebf3;
+  --live-text: #182532;
+  --live-primary: #226095;
+  --live-accent: #226095;
+  color: #182532;
+  background: #f4f6f9;
+  min-height: 100dvh;
+}
+
+.caspa-home .desk-header {
+  background: #fff;
+  border-color: #dce2eb;
+  padding-inline: max(24px, calc((100% - 1080px) / 2));
+}
+
+.caspa-home .desk-header h1 {
+  font: 700 .95rem/1.1 Inter, sans-serif;
+  letter-spacing: .16em;
+}
+
+.caspa-home .desk-mark {
+  color: #284c72;
+  background: #eaf0f8;
+  border: 0;
+  border-radius: 10px;
+}
+
+.caspa-home .desk-main {
+  max-width: 1136px;
+  margin: 0 auto;
+  padding-top: clamp(28px, 5vw, 64px);
+}
+
+.caspa-home .desk-library-head { align-items: center; margin-bottom: 24px; }
+.caspa-home .desk-library-head h2 { font: 500 clamp(2.35rem, 5vw, 3.65rem)/1 Georgia, serif; }
+.caspa-home .desk-home-grid { display: grid; grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); gap: 26px; align-items: start; }
+.caspa-home .literary-card, .caspa-home .desk-home-projects {
+  background: #fff;
+  border: 1px solid #dce2eb;
+  border-radius: 14px;
+  padding: clamp(18px, 3vw, 28px);
+}
+.caspa-home .desk-home-grid h3 { font: 600 1.05rem/1.35 Inter, sans-serif; }
+.caspa-home .desk-field { color: #26394d; font-size: .87rem; margin-top: 16px; }
+#root .caspa-home .desk-field :is(input, textarea, select) {
+  box-sizing: border-box;
+  display: block;
+  margin-top: 6px;
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  border: 1px solid #a9b7c8;
+  color: #182532;
+  background: #fff;
+  font: inherit;
+}
+@layer base {
+  #root .caspa-home .desk-field :is(input, textarea, select) {
+    background: #fff !important;
+    border-color: var(--caspa-border) !important;
+  }
+  #root .caspa-home .desk-field :is(input, textarea)::placeholder { color: #596a7d !important; }
+}
+.caspa-home .desk-field textarea { min-height: 124px; resize: vertical; }
+.caspa-home .desk-field select option { background: #fff !important; color: #182532 !important; }
+.caspa-home .desk-muted { color: #485b70; }
+.caspa-home .desk-primary { --contrast-button-text: #fff; background: #183958; color: #fff; }
+.caspa-home :is(.desk-ghost, .desk-banner) { background: #fff; color: #254563; border-color: #a9b7c8; }
+.caspa-home .desk-writing-brief summary { color: #254563; }
+.caspa-home .desk-home-import { min-height: 44px; padding-inline: 14px; }
+.caspa-home .hybrid-library-grid { grid-template-columns: minmax(0, 1fr); gap: 8px; margin-top: 12px; }
+.caspa-home .hybrid-project-card {
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding: 12px 10px;
+  min-height: 56px;
+  border-radius: 8px;
+}
+.caspa-home .hybrid-project-card:hover { background: #edf3fa; border-color: #a9b7c8; }
+.caspa-home :is(button, input, select, textarea, summary):focus-visible { outline: 2px solid #226095; outline-offset: 3px; }
+
+@media (max-width: 740px) {
+  .caspa-home .desk-home-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  .caspa-home .desk-library-head { flex-wrap: wrap; margin-bottom: 16px; }
+  .caspa-home .desk-header { flex-direction: row; align-items: center !important; }
+}
+
 .desk-banner, .desk-help { margin: 16px 28px 0; }
 .desk-banner {
   padding: 12px 14px;

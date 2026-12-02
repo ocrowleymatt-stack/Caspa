@@ -151,6 +151,10 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       };
 
       await page.waitForSelector('input[aria-label="New project title"]');
+      assert.equal(await page.$('nav[aria-label="Project workflow"]'), null);
+      await page.setViewport({ width: 390, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+      await page.setViewport({ width: 1440, height: 1000 });
       await page.type('input[aria-label="New project title"]', 'The Last Watch');
       await page.type('textarea[aria-label="Rough project idea"]', 'A lighthouse keeper must guide the last boat through the fog.');
       await page.type('input[aria-label="Target words"]', '80000');
@@ -339,6 +343,16 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       const exported = await fetch(base + `/api/v2/projects/${imported}/export.txt`, { headers: auth });
       assert.ok(exported.ok);
       assert.equal(await exported.text(), gold.content);
+
+      await page.click('[data-testid="desk-stage-library"]');
+      const libraryImport = await page.waitForSelector('input[aria-label="Import manuscript from the library"]');
+      await libraryImport!.uploadFile(file);
+      await status(page, 'Manuscript imported and saved as version 1.');
+      const { projects } = await get('/api/projects');
+      const directImport = projects.find((project: { title: string }) => project.title === 'ledger');
+      assert.ok(directImport?.id);
+      assert.equal((await latest(directImport.id)).content, original);
+      assert.equal((await get(`/api/projects/${directImport.id}`)).state.ingest.sources[0].text, original);
     } finally {
       releaseLastSection!();
       await browser?.close();
