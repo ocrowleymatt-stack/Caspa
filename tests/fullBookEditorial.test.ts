@@ -123,3 +123,32 @@ test('an overlapping patch gets one correction before preservation review', asyn
     }
   }
 });
+
+test('an unflagged rewrite is rejected and only the corrected edit reaches the reviewer', async () => {
+  const voice = 'My father examined the font as if it might need wiring.';
+  const source = section(0, `${voice} ${untouched} ${problem}`);
+  let editorCalls = 0;
+  let preservationCalls = 0;
+  const result = await editFullBook([source], 'Keep the dry family humour.', 'novel', async (prompt) => {
+    if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({
+      summary: 'The keeper waits.', findings: prompt.includes(problem) ? [finding] : [],
+    });
+    if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [] });
+    if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) {
+      preservationCalls++;
+      const changes = JSON.parse(prompt.split('CHANGES: ')[1]);
+      assert.deepEqual(changes.map(({ before, after }) => ({ before, after })), [{ before: problem, after: repair }]);
+      return JSON.stringify({ accepted: true, losses: [] });
+    }
+    editorCalls++;
+    if (editorCalls === 1) return JSON.stringify({ patches: [
+      { before: problem, after: repair },
+      { before: voice, after: 'My father checked the font.' },
+    ] });
+    assert.match(prompt, /previous batch included an unflagged edit/);
+    return JSON.stringify({ patches: [{ before: problem, after: repair }] });
+  }, () => {}, () => {});
+  assert.equal(editorCalls, 2);
+  assert.equal(preservationCalls, 1);
+  assert.equal(result.chapters[0].content, `${voice} ${untouched} ${repair}`);
+});

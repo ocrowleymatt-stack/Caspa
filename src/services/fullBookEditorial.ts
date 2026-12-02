@@ -134,9 +134,9 @@ ${JSON.stringify(sections)}`));
   return { issues: [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
 }
 
-class OverlappingRepairs extends EditorialHold {
-  constructor(section: number, readonly passage: string) {
-    super(`Repairs in section ${section} overlap.`);
+class RepairCorrection extends EditorialHold {
+  constructor(message: string, readonly instructions: string) {
+    super(message);
   }
 }
 
@@ -147,8 +147,14 @@ function splice(text: string, changes: unknown, related: Finding[], section: num
   const edits = changes.map((change) => {
     const { before, after } = (change || {}) as Record<string, unknown>;
     if (typeof before !== 'string' || typeof after !== 'string' || !before.trim() || before === after
-      || !related.some(({ quote }) => before.includes(quote)) || before.length > 2500 || after.length > 4500 || /^(?:#{1,3}\s+|chapter\s+\d+)/im.test(after)) {
+      || before.length > 2500 || after.length > 4500 || /^(?:#{1,3}\s+|chapter\s+\d+)/im.test(after)) {
       throw new EditorialHold(`The editor returned an invalid repair for section ${section}.`);
+    }
+    if (!related.some(({ quote }) => before.includes(quote))) {
+      throw new RepairCorrection(
+        `A repair in section ${section} does not include a flagged passage.`,
+        'The previous batch included an unflagged edit. Drop that edit and return only changes to the exact passages in FINDINGS. Every before value must include its finding quote verbatim.',
+      );
     }
     const start = text.indexOf(before);
     if (start < 0 || text.indexOf(before, start + 1) !== -1) {
@@ -162,7 +168,11 @@ function splice(text: string, changes: unknown, related: Finding[], section: num
   for (const [index, edit] of edits.entries()) {
     if (edit.end > boundary) {
       const previous = edits[index - 1];
-      throw new OverlappingRepairs(section, text.slice(edit.start, Math.max(edit.end, previous.end)));
+      const passage = text.slice(edit.start, Math.max(edit.end, previous.end));
+      throw new RepairCorrection(
+        `Repairs in section ${section} overlap.`,
+        `The previous patch batch contained overlapping anchors. Use a single exact replacement for the affected passage below. Keep unrelated changes separate and use the original section above.\nOVERLAPPING SOURCE: ${JSON.stringify(passage)}`,
+      );
     }
     revised = revised.slice(0, edit.start) + edit.after + revised.slice(edit.end);
     boundary = edit.start;
@@ -187,7 +197,7 @@ async function reviewPreservation(
   edits: ReturnType<typeof splice>['edits'],
 ): Promise<string[]> {
   const verdict = asObject(await complete(`CASPA EDIT PRESERVATION REVIEW
-Take a fresh editorial reading of these actual changes. Prioritise the author's brief. For each change, compare what a reader can infer before and after, including the surrounding text. Reject loss or distortion of character motivation, practical stakes, relationship pressure, plot causality, distinctive voice, or the setup and payoff of a turn. For nonfiction, check meaning, qualifications, facts, quotations and attribution. Accept equivalent meaning conveyed through action, image or dialogue. A shorter or smoother passage is no justification for a loss.
+Take a fresh editorial reading of these actual changes. Prioritise the author's brief. For each change, compare what a reader can infer before and after, including the surrounding text. Reject loss or distortion of character motivation, practical stakes, relationship pressure, plot causality, distinctive voice, or the setup and payoff of a turn. For nonfiction, check meaning, qualifications, facts, quotations and attribution. Accept equivalent meaning conveyed through action, image or dialogue. A shorter or smoother passage is no justification for a loss. Reject invented events, motives or biographical details, or replacing a distinctive observation with generic wording. An explanation can be removed when the same meaning remains apparent in the action or dialogue.
 Return JSON only: {"accepted":true,"losses":[]} when nothing essential was lost. Otherwise return {"accepted":false,"losses":[{"edit":1,"quote":"exact words from that edit's before text","reason":"what essential meaning was lost and why it matters"}]}. Number edits from 1.
 BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
@@ -242,29 +252,27 @@ export async function editFullBook(
 BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
 SECTION ${chapter.order + 1}: ${chapter.title}
-Repair the findings below with the smallest effective changes. Preserve voice, point of view, distinctive imagery, established facts and continuity. Change only what the findings justify. Keep dialogue in character. Preserve citations and quoted source material. Do not add factual claims, named sources or citations. Avoid generic embellishment or padding.
+Repair the findings below with the smallest effective changes. Preserve voice, point of view, distinctive imagery, established facts and continuity. For each proposed edit, use the exact finding quote as the anchor wherever possible. Extend it only to make the match unique or repair a sentence boundary. Do not edit unflagged material. Keep distinctive jokes, imagery and character observations unless a finding specifically establishes why they need changing. Do not invent events or background details. Keep dialogue in character. Preserve citations and quoted source material. Do not add factual claims, named sources or citations. Avoid generic embellishment or padding.
 Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage. Use one replacement for each affected passage. Anchors must never overlap.
 ACTUAL READINGS FROM RELATED SECTIONS: ${JSON.stringify(context)}
 FINDINGS: ${JSON.stringify(related)}
 SECTION TEXT:
 ${text}`;
         let feedback: string[] = [];
-        let overlap: OverlappingRepairs | undefined;
+        let correction: RepairCorrection | undefined;
         for (let reviewed = 0; reviewed < 2;) {
           const instructions = [prompt];
           if (feedback.length) {
             instructions.push(`PRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}\nRetry against the original section above.`);
           }
-          if (overlap) {
-            instructions.push(`The previous patch batch contained overlapping anchors. Use a single exact replacement for the affected passage below. Keep unrelated changes separate and use the original section above.\nOVERLAPPING SOURCE: ${JSON.stringify(overlap.passage)}`);
-          }
+          if (correction) instructions.push(correction.instructions);
           const { patches } = asObject(await complete(instructions.join('\n\n')));
           let candidate: ReturnType<typeof splice>;
           try {
             candidate = splice(text, patches, related, chapter.order + 1);
           } catch (error) {
-            if (!(error instanceof OverlappingRepairs) || overlap) throw error;
-            overlap = error;
+            if (!(error instanceof RepairCorrection) || correction) throw error;
+            correction = error;
             continue;
           }
           const { content, edits } = candidate;
