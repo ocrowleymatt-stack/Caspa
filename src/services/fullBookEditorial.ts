@@ -1,0 +1,210 @@
+import type { Chapter } from '../types';
+import { scanProse } from '../lib/caspa-editorial-quality';
+import { extractJsonObject } from './workspaceCouncil';
+
+type Completion = (prompt: string) => Promise<string>;
+type Finding = { order: number; quote: string; problem: string; direction: string };
+type Reading = { order: number; summary: string; findings: Finding[] };
+type EditorialReport = { status: 'passed'; sectionsReviewed: number; passagesRevised: number };
+
+export class EditorialHold extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'EditorialHold';
+  }
+}
+
+const WINDOW_SIZE = 20_000;
+const CONCURRENCY = 2;
+const REVISION_ROUNDS = 2;
+
+function windows(text: string): string[] {
+  const parts: string[] = [];
+  for (let start = 0; start < text.length;) {
+    const limit = Math.min(start + WINDOW_SIZE, text.length);
+    const paragraph = limit < text.length ? text.lastIndexOf('\n\n', limit) : -1;
+    const end = paragraph >= start + WINDOW_SIZE / 2 ? paragraph + 2 : limit;
+    parts.push(text.slice(start, end));
+    start = end;
+  }
+  return parts;
+}
+
+function asObject(raw: string): Record<string, unknown> {
+  const value = extractJsonObject(raw);
+  if (!value || typeof value !== 'object' || Array.isArray(value)) throw new EditorialHold('The editor returned an invalid assessment.');
+  return value as Record<string, unknown>;
+}
+
+const words = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
+
+function findings(value: unknown, sources: Map<number, string>, defaultOrder?: number): Finding[] {
+  if (!Array.isArray(value) || value.length > 12) throw new EditorialHold('The editor returned an invalid list of findings.');
+  return value.map((item) => {
+    const { section, quote, problem, direction } = (item || {}) as Record<string, unknown>;
+    const order = defaultOrder ?? Number(section) - 1;
+    const content = sources.get(order);
+    if (typeof quote !== 'string' || !quote.trim() || quote.length > 2000 || !content?.includes(quote)
+      || typeof problem !== 'string' || !problem.trim() || typeof direction !== 'string' || !direction.trim()) {
+      throw new EditorialHold('The editor returned a finding without a verifiable passage. The draft was held for another review.');
+    }
+    return { order, quote, problem, direction };
+  });
+}
+
+const editorialStandard = `Judge how the writing works. Quote flaws a reader could point to. Check for duplicated or formulaic prose, generic images, identical character voices, explicit explanation of subtext, and empty scene turns. Distinguish intentional repetition, idiolect and formal experiments from accidental patterns. Only flag material problems. Do not guess who wrote the text.`;
+
+function signals(text: string) {
+  return scanProse(text).slice(0, 18).map(({ kind, excerpt }) => ({ kind, excerpt: excerpt.slice(0, 180) }));
+}
+
+function severeRepetition(chapters: Chapter[]): Finding[] {
+  const result: Finding[] = [];
+  for (const chapter of chapters) {
+    const counts = new Map<string, number>();
+    for (const { kind, excerpt } of scanProse(chapter.content || '')) {
+      if (kind === 'repeated-sentence') counts.set(excerpt, (counts.get(excerpt) || 0) + 1);
+    }
+    for (const [quote, repeats] of counts) {
+      if (repeats < 3 || repeats * words(quote) < words(chapter.content || '') * 0.08) continue;
+      result.push({ order: chapter.order, quote, problem: 'One sentence occupies a substantial share of the section through exact repetition.',
+        direction: 'Keep intended echoes and replace copy-like repetition with specific action or progression. Use a unique surrounding passage as the patch anchor.' });
+      break;
+    }
+  }
+  return result;
+}
+
+async function readManuscript(
+  chapters: Chapter[], brief: string, mode: string, complete: Completion, onStage: (stage: string) => void,
+): Promise<Finding[]> {
+  const nonfiction = ['nonfiction', 'essay'].includes(mode);
+  const standard = nonfiction
+    ? 'Check for duplicated or formulaic prose, vague claims, generic examples, needless explanation and sections that fail to advance the argument. Respect intentional repetition and the author’s register. Use the supplied text as evidence. Do not guess who wrote it.'
+    : editorialStandard;
+  const sources = new Map(chapters.map((chapter) => [chapter.order, chapter.content || '']));
+  const pending = chapters.flatMap((chapter) => windows(chapter.content || '').map((text) => ({ chapter, text })));
+  const readings: Reading[] = [];
+  for (let index = 0; index < pending.length; index += CONCURRENCY) {
+    const batch = pending.slice(index, index + CONCURRENCY);
+    onStage(`read:${index + 1}/${pending.length}`);
+    readings.push(...await Promise.all(batch.map(async ({ chapter, text }) => {
+      const raw = await complete(`CASPA SECTION EDITOR
+${standard}
+BOOK FORMAT: ${mode}
+BOOK BRIEF: ${brief}
+SECTION ${chapter.order + 1}: ${chapter.title}
+The focus is what is on the page. ${nonfiction ? 'Summarise the argument, concrete support and questions raised or answered in this passage.' : 'Summarise the action, viewpoint, voice, character choices, and threads set up or paid off in this passage.'}
+Return JSON only: {"summary":"what actually happens, in at most 100 words","findings":[{"quote":"verbatim passage","problem":"specific problem","direction":"specific repair"}]}. Use an empty findings array when there are no material problems.
+PATTERN SIGNALS: ${JSON.stringify(signals(text))}
+PASSAGE:
+${text}`);
+      const review = asObject(raw);
+      if (typeof review.summary !== 'string' || !review.summary.trim() || review.summary.length > 1800) {
+        throw new EditorialHold('A section review did not describe what is on the page.');
+      }
+      return { order: chapter.order, summary: review.summary, findings: findings(review.findings, new Map([[chapter.order, text]]), chapter.order) };
+    })));
+  }
+
+  onStage('whole-manuscript');
+  const sections = chapters.map((chapter) => {
+    const text = chapter.content || '';
+    const middle = Math.floor(text.length / 2);
+    return {
+      section: chapter.order + 1,
+      title: chapter.title,
+      intention: chapter.summary,
+      readings: readings.filter((reading) => reading.order === chapter.order).map((reading) => reading.summary),
+      excerpts: [text.slice(0, 600), text.slice(middle, middle + 480), text.slice(-900)],
+    };
+  });
+  const book = asObject(await complete(`CASPA WHOLE-BOOK EDITOR
+${standard}
+BOOK FORMAT: ${mode}
+${nonfiction ? 'Check that the complete reading sequence develops the argument without contradictory claims, repeated sections or questions left unanswered.' : 'Check the complete reading sequence for cumulative tension, changes in character or viewpoint, continuity, duplicated beats, abandoned promises, and an ending that follows from the book.'} Use the actual readings alongside the plan. An open ending can be deliberate. Identify a repairable section and anchor each material finding in a verbatim excerpt supplied for that section. For a missing event, anchor it where the event should be prepared, resolved, or shown.
+Return JSON only: {"findings":[{"section":1,"quote":"verbatim excerpt","problem":"specific inconsistency or weakness","direction":"specific repair"}]}. Use an empty findings array when no material issue remains.
+AUTHOR BRIEF: ${brief}
+SECTIONS IN READING ORDER:
+${JSON.stringify(sections)}`));
+  return [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters)];
+}
+
+function splice(text: string, changes: unknown, related: Finding[], section: number): string {
+  if (!Array.isArray(changes) || !changes.length || changes.length > 12) {
+    throw new EditorialHold(`The editor supplied no usable repairs for section ${section}.`);
+  }
+  const edits = changes.map((change) => {
+    const { before, after } = (change || {}) as Record<string, unknown>;
+    if (typeof before !== 'string' || typeof after !== 'string' || !before.trim() || before === after
+      || !related.some(({ quote }) => before.includes(quote)) || before.length > 2500 || after.length > 4500 || /^(?:#{1,3}\s+|chapter\s+\d+)/im.test(after)) {
+      throw new EditorialHold(`The editor returned an invalid repair for section ${section}.`);
+    }
+    const start = text.indexOf(before);
+    if (start < 0 || text.indexOf(before, start + 1) !== -1) {
+      throw new EditorialHold(`A repair anchor in section ${section} is missing or ambiguous.`);
+    }
+    return { start, end: start + before.length, after };
+  }).sort((a, b) => b.start - a.start);
+
+  let revised = text;
+  let boundary = text.length;
+  for (const edit of edits) {
+    if (edit.end > boundary) throw new EditorialHold(`Repairs in section ${section} overlap.`);
+    revised = revised.slice(0, edit.start) + edit.after + revised.slice(edit.end);
+    boundary = edit.start;
+  }
+  if (!revised.trim() || words(revised) < words(text) * 0.85 || words(revised) > words(text) * 1.25) {
+    throw new EditorialHold(`The proposed changes to section ${section} alter too much of the draft.`);
+  }
+  return revised;
+}
+
+export async function editFullBook(
+  initial: Chapter[], brief: string, mode: string, complete: Completion,
+  onStage: (stage: string) => void,
+  onRevision: (chapters: Chapter[], passagesRevised: number) => void,
+  previouslyRevised = 0,
+): Promise<{ chapters: Chapter[]; report: EditorialReport }> {
+  let chapters = initial;
+  let passagesRevised = previouslyRevised;
+  if (!chapters.length || chapters.some((chapter) => !chapter.content?.trim())) {
+    throw new EditorialHold('A section is still missing. The manuscript was held.');
+  }
+  for (let round = 0; round <= REVISION_ROUNDS; round++) {
+    const issues = await readManuscript(chapters, brief, mode, complete, onStage);
+    if (!issues.length) {
+      return { chapters, report: { status: 'passed', sectionsReviewed: chapters.length, passagesRevised } };
+    }
+    if (round === REVISION_ROUNDS) {
+      const sections = [...new Set(issues.map(({ order }) => order + 1))].slice(0, 8).join(', ');
+      throw new EditorialHold(`Material editorial issues remain in section(s) ${sections}. The manuscript was held for another review.`);
+    }
+
+    const affected = chapters.filter((chapter) => issues.some((issue) => issue.order === chapter.order));
+    for (let index = 0; index < affected.length; index += CONCURRENCY) {
+      onStage(`revise:${index + 1}/${affected.length}`);
+      const batch = await Promise.all(affected.slice(index, index + CONCURRENCY).map(async (chapter) => {
+        const text = chapter.content!;
+        const related = issues.filter(({ order }) => order === chapter.order).slice(0, 12);
+        const raw = await complete(`CASPA PASSAGE EDITOR
+BOOK FORMAT: ${mode}
+BOOK BRIEF: ${brief}
+SECTION ${chapter.order + 1}: ${chapter.title}
+Repair the findings below with the smallest effective changes. Preserve voice, point of view, distinctive imagery, established facts and continuity. Change only what the findings justify. Keep dialogue in character. Preserve citations and quoted source material. Do not add factual claims, named sources or citations. Avoid generic embellishment or padding.
+Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage.
+FINDINGS: ${JSON.stringify(related)}
+SECTION TEXT:
+${text}`);
+        const { patches } = asObject(raw);
+        const content = splice(text, patches, related, chapter.order + 1);
+        return { chapter: { ...chapter, content, wordCount: words(content), updatedAt: Date.now() }, count: (patches as unknown[]).length };
+      }));
+      const replacements = new Map(batch.map((entry) => [entry.chapter.order, entry.chapter]));
+      chapters = chapters.map((chapter) => replacements.get(chapter.order) || chapter);
+      passagesRevised += batch.reduce((count, entry) => count + entry.count, 0);
+      onRevision(chapters, passagesRevised);
+    }
+  }
+  throw new EditorialHold('The editorial assessment could not finish.');
+}

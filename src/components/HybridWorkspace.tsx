@@ -928,7 +928,9 @@ export default function HybridWorkspace() {
                     )}
                     {fullBookJob?.status === 'failed' && (
                       <>
-                        <p>Book generation paused. Any saved progress is available for retry.</p>
+                        <p>{fullBookJob.stage === 'editorial-hold'
+                          ? 'Editorial review held the manuscript. Retry from the saved draft.'
+                          : 'Book generation paused. Any saved progress is available for retry.'}</p>
                         <button type="button" className="desk-ghost" disabled={busy} onClick={() => void retryFullBook()}>Retry full book</button>
                       </>
                     )}

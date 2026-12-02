@@ -1,6 +1,7 @@
 import type { Chapter } from '../types';
 import type { CommissionScope, Diagnosis } from '../types/commission';
 import type { StoryPromise } from '../types/promise';
+import { editFullBook, EditorialHold } from './fullBookEditorial';
 import { createJob, getJob, listRecentJobs, updateJob } from './jobQueueService';
 import { routeAtlasPrompt } from './routerFallbackBridge';
 
@@ -29,6 +30,7 @@ type Checkpoint = {
   chapters: Chapter[];
   completedOrders: number[];
   phase: string;
+  editorialRevisions?: number;
 };
 
 type QualityIssue = {
@@ -111,11 +113,13 @@ async function callAi(
   useWebSearch = false,
   intelligenceMode: IntelligenceMode = 'balanced',
   taskHint: TaskHint = 'long',
+  json = false,
 ): Promise<string> {
   const deadline = intelligenceMode === 'speed' ? SPEED_CALL_DEADLINE_MS : STANDARD_CALL_DEADLINE_MS;
   const routed = await Promise.race([
     routeAtlasPrompt(prompt, {
       maxTokens,
+      json,
       useSearch: useWebSearch,
       mode: intelligenceMode,
       task: taskHint,
@@ -137,11 +141,12 @@ async function callAiWithRetry(
   attempts = 3,
   intelligenceMode: IntelligenceMode = 'balanced',
   taskHint: TaskHint = 'long',
+  json = false,
 ): Promise<string> {
   let last: unknown = null;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await callAi(prompt, maxTokens, useWebSearch, intelligenceMode, taskHint);
+      return await callAi(prompt, maxTokens, useWebSearch, intelligenceMode, taskHint, json);
     } catch (error) {
       last = error;
       if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
@@ -529,14 +534,33 @@ export async function runServerCommission(jobId: string): Promise<void> {
       }
     }
 
-    updateJob(jobId, { stage: `final-qa:${totalWords(working)}/${fullTarget}-words`, progress: 96, checkpoint: { chapters: working, completedOrders: [...completedOrders], phase: 'pre-final-qa' } as any });
+    const editorialRevisions = existingCheckpoint?.editorialRevisions || 0;
+    updateJob(jobId, { stage: `final-qa:${totalWords(working)}/${fullTarget}-words`, progress: 96,
+      checkpoint: { chapters: working, completedOrders: [...completedOrders], phase: 'pre-final-qa', editorialRevisions } });
     working = await runFinalQa(payload, working, jobId, completedOrders);
+    const editorial = payload.fromBrief ? await editFullBook(
+      working,
+      payload.brief.idea,
+      payload.brief.mode,
+      (prompt) => callAiWithRetry(prompt, 6500, false, 2, 'balanced', 'reasoning', true),
+      (stage) => updateJob(jobId, { stage: `final-qa:editorial:${stage}`, progress: 97 }),
+      (chapters, editorialRevisions) => updateJob(jobId, {
+        checkpoint: { chapters, completedOrders: [...completedOrders], phase: 'editorial', editorialRevisions },
+      }),
+      editorialRevisions,
+    ) : undefined;
+    if (editorial) {
+      working = editorial.chapters;
+      if (detectQualityIssues(working, payload.brief).length) {
+        throw new EditorialHold('The reviewed manuscript still has unresolved factual or production checks.');
+      }
+    }
 
     if (scopeNeedsFullBook(payload.scope)) {
       const minWords = Math.round(fullTarget * 0.95);
       const finalWords = totalWords(working);
       if (finalWords < minWords) {
-        throw new Error(`Final QA improved quality but reduced the manuscript below production length: ${finalWords.toLocaleString()} / ${fullTarget.toLocaleString()} words. Checkpoint retained for targeted expansion.`);
+        throw new EditorialHold(`Final QA reduced the manuscript below production length: ${finalWords.toLocaleString()} / ${fullTarget.toLocaleString()} words. Checkpoint retained for targeted expansion.`);
       }
     }
 
@@ -550,7 +574,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
       status: 'complete',
       progress: 100,
       stage: `complete:${words}/${fullTarget}-words`,
-      result: { finalText: artefact, artefact, chapters: working, words, targetWords: fullTarget, promises: payload.promises || [], project: payload.brief, ...(payload.fromBrief ? { fullBook: true } : {}) },
+      result: { finalText: artefact, artefact, chapters: working, words, targetWords: fullTarget, promises: payload.promises || [], project: payload.brief, ...(editorial ? { fullBook: true, editorial: editorial.report } : {}) },
       input: undefined,
       checkpoint: undefined,
     });
@@ -581,7 +605,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
     } else {
       updateJob(jobId, {
         status: 'failed',
-        stage: 'failed',
+        stage: error instanceof EditorialHold || latest?.stage?.startsWith('final-qa:editorial:') ? 'editorial-hold' : 'failed',
         error: message,
       });
     }

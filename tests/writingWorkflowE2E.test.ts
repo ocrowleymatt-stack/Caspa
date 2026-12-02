@@ -31,6 +31,11 @@ const database = process.env.CASPA_E2E_DATABASE_URL;
 test('writing desk: full book, chapter preview, import, reconstruction, continuation and Gold Pass through the built app',
   { skip: !database, timeout: 90_000 }, async () => {
     const prompts: string[] = [];
+    const stockLine = 'For what felt like an eternity, the keeper watched the gap.';
+    const revisedLine = 'The keeper kept his finger on the minute hand until the light returned.';
+    const bookFindings = [{ quote: stockLine, problem: 'The generic time phrase dulls the wait.', direction: 'Give the wait a physical measure.' }];
+    const draftSection = (section: number) => Array.from({ length: 247 }, (_, index) =>
+      `Buoy ${index + 1} passed as the keeper lifted watch ${section} lamp towards the rail.`).join(' ');
     let releaseLastSection: () => void;
     const lastSectionReady = new Promise<void>((resolve) => { releaseLastSection = resolve; });
     const provider = createServer(async (req, res) => {
@@ -38,19 +43,40 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       for await (const part of req) body += part;
       const prompt = String(JSON.parse(body).messages.at(-1).content);
       prompts.push(prompt);
+      if (prompt.startsWith('CASPA ')) {
+        let answer: object = {};
+        if (prompt.startsWith('CASPA SECTION EDITOR')) {
+          const heldBook = prompt.includes('BOOK BRIEF: A second keeper');
+          answer = {
+            summary: 'The keeper signals to the boat and measures the approach.',
+            findings: heldBook
+              ? [{ quote: 'Made-up quotation', problem: 'A fabricated finding.', direction: 'Never apply this.' }]
+              : prompt.includes(stockLine) ? bookFindings : [],
+          };
+        } else if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) {
+          answer = { findings: [] };
+        } else if (prompt.startsWith('CASPA PASSAGE EDITOR')) {
+          answer = { patches: [{ before: stockLine, after: revisedLine }] };
+        }
+        res.setHeader('Content-Type', 'application/json');
+        return res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify(answer) } }] }));
+      }
       const wholeBookChapter = prompt.includes('BOOK: The Last Watch') && prompt.match(/^CHAPTER (\d+):/m);
       const section = Number(wholeBookChapter?.[1]);
       if (section === 25) await lastSectionReady;
       const value = prompt.includes('Plan the complete book from the author’s brief.')
-        ? JSON.stringify({ chapters: Array.from({ length: 25 }, (_, index) => {
+        ? prompt.includes('BOOK PURPOSE: A second keeper')
+          ? JSON.stringify({ chapters: [{ title: 'A Watch', summary: 'The keeper signals to the boat.' }] })
+          : JSON.stringify({ chapters: Array.from({ length: 25 }, (_, index) => {
           if (index === 0) return { title: 'Last Signal', summary: 'The light fails and the keeper commits to signalling by hand.' };
           if (index === 24) return { title: 'Safe Harbour', summary: 'The boat reaches harbour and the keeper learns who was aboard.' };
           return { title: `Watch ${index + 1}`, summary: `The keeper tries a new signal during watch ${index + 1}.` };
         }) })
         : wholeBookChapter
           ? (section === 25
-            ? 'The boat drew alongside and the keeper recognised his brother at the bow. '.repeat(247)
-            : `During watch ${section} the keeper raised the lamp towards the boat. `.repeat(292))
+            ? `${draftSection(section)} The boat drew alongside and the keeper recognised his brother at the bow.`
+            : section === 1 ? `${stockLine} ${draftSection(section)}` : draftSection(section))
+          : prompt.includes('BOOK: Held Book') && prompt.includes('CHAPTER 1:') ? draftSection(1).split(' ').slice(0, 510).join(' ')
           : prompt.includes('Review the candidate')
         ? JSON.stringify({ approved: true, violations: [], summary: 'Tide chronology holds.' })
         : prompt.includes('Operation: opening')
@@ -139,11 +165,18 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       await page.evaluate(() => Array.from(document.querySelectorAll<HTMLButtonElement>('.hybrid-project-card'))
         .find((item) => item.querySelector('h3')?.textContent === 'The Last Watch')?.click());
       await page.waitForSelector('[aria-label="Full book progress"]');
+      assert.equal((await fetch(base + `/api/jobs/${bookJob.id}/result`, { headers: auth })).status, 409);
+      assert.equal((await fetch(base + `/api/caspa/gold/jobs/${bookJob.id}`, { headers: auth })).status, 404);
       releaseLastSection!();
       await button(page, 'Review full manuscript');
       await page.waitForSelector('[aria-label="Full book preview"]');
       const wholeText = await page.$eval('textarea[aria-label="Full book preview"]', (field) => field.value);
       assert.match(wholeText, /^# Last Signal[\s\S]+# Safe Harbour[\s\S]+recognised his brother/);
+      assert.ok(wholeText.includes(revisedLine));
+      assert.ok(!wholeText.includes(stockLine));
+      assert.ok(prompts.filter((prompt) => prompt.startsWith('CASPA WHOLE-BOOK EDITOR')).length >= 2);
+      const reviewed = (await get(`/api/jobs/${bookJob.id}/result`)).result;
+      assert.deepEqual(reviewed.editorial, { status: 'passed', sectionsReviewed: 25, passagesRevised: 1 });
       assert.equal((await get(`/api/v2/projects/${wholeBookId}/versions`)).versions.length, 0);
       await button(page, 'Keep full manuscript');
       await status(page, 'Kept as version 1.');
@@ -152,6 +185,29 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       assert.ok(wholeVersion.wordCount >= 80_000);
       assert.equal(wholeVersion.chapterCount, 25);
       assert.equal(wholeVersion.content.trim(), wholeText.trim());
+
+      const heldResponse = await fetch(base + '/api/projects', {
+        method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ projectKey: 'held-book', title: 'Held Book', mode: 'novel',
+          state: { brief: { idea: 'A second keeper begins the morning watch.', targetWordCount: 500 } } }),
+      });
+      assert.equal(heldResponse.status, 201);
+      const heldProjectId = (await heldResponse.json()).data.id;
+      const heldPath = `/api/v2/projects/${heldProjectId}/full-book`;
+      const response = await fetch(base + heldPath, { method: 'POST', headers: auth });
+      assert.equal(response.status, 202);
+      const heldJobId = (await response.json()).data.id;
+      let held;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        held = await get(heldPath);
+        if (held?.status === 'failed') break;
+        await delay(100);
+      }
+      assert.equal(held?.stage, 'editorial-hold');
+      assert.equal(held?.resumable, true);
+      assert.equal(held?.resultAvailable, false);
+      assert.equal((await fetch(base + `/api/jobs/${heldJobId}/result`, { headers: auth })).status, 409);
+      assert.equal((await get(`/api/v2/projects/${heldProjectId}/versions`)).versions.length, 0);
 
       await page.click('[data-testid="desk-stage-library"]');
       await button(page, 'New book');
