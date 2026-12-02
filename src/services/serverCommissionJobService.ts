@@ -13,6 +13,7 @@ export interface ServerCommissionBrief {
   output: string;
   audience: string;
   targetWordCount?: number;
+  writingNotes?: string;
 }
 
 export interface ServerCommissionPayload {
@@ -178,6 +179,14 @@ function bookOwnershipMap(chapters: Chapter[]): string {
     .slice(0, 18000);
 }
 
+function authorDirections(brief: ServerCommissionBrief): string {
+  return [
+    brief.tone && `Requested voice: ${brief.tone}`,
+    brief.audience && `Intended reader: ${brief.audience}`,
+    brief.writingNotes && `Author’s writing notes: ${brief.writingNotes}`,
+  ].filter(Boolean).join('\n');
+}
+
 function chapterPrompt(payload: ServerCommissionPayload, working: Chapter[], chapter: Chapter, chapterTarget: number): string {
   const brief = payload.brief;
   const directives = selectedDirectives(payload);
@@ -191,6 +200,7 @@ MODE: ${brief.mode}
 AUDIENCE: ${brief.audience || 'General reader'}
 TONE: ${brief.tone || 'Clear and controlled'}
 BOOK PURPOSE / PREMISE: ${brief.idea || ''}
+${authorDirections(brief)}
 FULL BOOK TARGET: ${targetWords(brief, payload.fromBrief).toLocaleString()} words
 THIS CHAPTER TARGET: ${chapterTarget.toLocaleString()} words. Acceptable range ${Math.round(chapterTarget * 0.92).toLocaleString()}–${Math.round(chapterTarget * 1.08).toLocaleString()} words.
 
@@ -232,6 +242,7 @@ BOOK: ${brief.title || 'Untitled'}
 AUDIENCE: ${brief.audience || 'General reader'}
 TONE: ${brief.tone || 'Clear and controlled'}
 BOOK PURPOSE: ${brief.idea || ''}
+${authorDirections(brief)}
 ${nonfictionContract(brief)}
 
 BOOK OWNERSHIP MAP:
@@ -273,6 +284,7 @@ ${creation}
 ${nonfictionContract(payload.brief)}
 
 BOOK PURPOSE: ${payload.brief.idea}
+${authorDirections(payload.brief)}
 SOURCE:\n${source}`;
   const text = await callAiWithRetry(prompt, 6000, false, 2, 'balanced', 'reasoning');
   const match = text.match(/\{[\s\S]*\}/);
@@ -540,7 +552,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
     working = await runFinalQa(payload, working, jobId, completedOrders);
     const editorial = payload.fromBrief ? await editFullBook(
       working,
-      payload.brief.idea,
+      [payload.brief.idea, authorDirections(payload.brief)].filter(Boolean).join('\n'),
       payload.brief.mode,
       (prompt) => callAiWithRetry(prompt, 6500, false, 2, 'balanced', 'reasoning', true),
       (stage) => updateJob(jobId, { stage: `final-qa:editorial:${stage}`, progress: 97 }),

@@ -77,7 +77,7 @@ function severeRepetition(chapters: Chapter[]): Finding[] {
 
 async function readManuscript(
   chapters: Chapter[], brief: string, mode: string, complete: Completion, onStage: (stage: string) => void,
-): Promise<Finding[]> {
+): Promise<{ issues: Finding[]; readings: Reading[] }> {
   const nonfiction = ['nonfiction', 'essay'].includes(mode);
   const standard = nonfiction
     ? 'Check for duplicated or formulaic prose, vague claims, generic examples, needless explanation and sections that fail to advance the argument. Respect intentional repetition and the author’s register. Use the supplied text as evidence. Do not guess who wrote it.'
@@ -127,7 +127,7 @@ Return JSON only: {"findings":[{"section":1,"quote":"verbatim excerpt","problem"
 AUTHOR BRIEF: ${brief}
 SECTIONS IN READING ORDER:
 ${JSON.stringify(sections)}`));
-  return [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters)];
+  return { issues: [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters)], readings };
 }
 
 function splice(text: string, changes: unknown, related: Finding[], section: number): string {
@@ -172,7 +172,7 @@ export async function editFullBook(
     throw new EditorialHold('A section is still missing. The manuscript was held.');
   }
   for (let round = 0; round <= REVISION_ROUNDS; round++) {
-    const issues = await readManuscript(chapters, brief, mode, complete, onStage);
+    const { issues, readings } = await readManuscript(chapters, brief, mode, complete, onStage);
     if (!issues.length) {
       return { chapters, report: { status: 'passed', sectionsReviewed: chapters.length, passagesRevised } };
     }
@@ -187,12 +187,16 @@ export async function editFullBook(
       const batch = await Promise.all(affected.slice(index, index + CONCURRENCY).map(async (chapter) => {
         const text = chapter.content!;
         const related = issues.filter(({ order }) => order === chapter.order).slice(0, 12);
+        const context = readings.filter(({ order }) => order !== chapter.order
+          && (Math.abs(order - chapter.order) === 1 || order === chapters[0].order || order === chapters.at(-1)?.order))
+          .map(({ order, summary }) => ({ section: order + 1, summary }));
         const raw = await complete(`CASPA PASSAGE EDITOR
 BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
 SECTION ${chapter.order + 1}: ${chapter.title}
 Repair the findings below with the smallest effective changes. Preserve voice, point of view, distinctive imagery, established facts and continuity. Change only what the findings justify. Keep dialogue in character. Preserve citations and quoted source material. Do not add factual claims, named sources or citations. Avoid generic embellishment or padding.
 Return JSON only: {"patches":[{"before":"exact unique span in this section","after":"replacement prose"}]}. Leave unrelated prose byte for byte intact. If an exact anchor occurs more than once, extend it to a unique surrounding passage.
+ACTUAL READINGS FROM RELATED SECTIONS: ${JSON.stringify(context)}
 FINDINGS: ${JSON.stringify(related)}
 SECTION TEXT:
 ${text}`);

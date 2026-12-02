@@ -150,6 +150,9 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       await page.type('input[aria-label="New project title"]', 'The Last Watch');
       await page.type('textarea[aria-label="Rough project idea"]', 'A lighthouse keeper must guide the last boat through the fog.');
       await page.type('input[aria-label="Target words"]', '80000');
+      await page.click('.desk-writing-brief summary');
+      await page.type('input[placeholder="e.g. Dry, observant, sparing with adjectives"]', 'Dry and intimate.');
+      await page.type('textarea[placeholder="Point of view, things to keep, or things to avoid"]', 'Keep the keeper’s point of view.');
       await button(page, 'Build full book', '[data-testid="new-project-form"]');
       await status(page, 'CASPA is building your book.');
       const books = (await get('/api/projects')).projects;
@@ -170,10 +173,19 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       releaseLastSection!();
       await button(page, 'Review full manuscript');
       await page.waitForSelector('[aria-label="Full book preview"]');
-      const wholeText = await page.$eval('textarea[aria-label="Full book preview"]', (field) => field.value);
-      assert.match(wholeText, /^# Last Signal[\s\S]+# Safe Harbour[\s\S]+recognised his brother/);
-      assert.ok(wholeText.includes(revisedLine));
-      assert.ok(!wholeText.includes(stockLine));
+      const readSection = () => page.$eval('[aria-label="Full book preview"]', (section) => section.textContent || '');
+      const firstSection = await readSection();
+      assert.match(firstSection, /^Last Signal/);
+      assert.ok(firstSection.includes(revisedLine));
+      assert.ok(!firstSection.includes(stockLine));
+      await page.setViewport({ width: 390, height: 844 });
+      assert.equal(await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth), false);
+      await page.select('.desk-reader-controls select', '24');
+      await page.waitForFunction(() => document.querySelector('.desk-book-reader h3')?.textContent === 'Safe Harbour');
+      assert.match(await readSection(), /recognised his brother/);
+      assert.ok(prompts.some((prompt) => prompt.includes('Plan the complete book') && prompt.includes('Requested voice: Dry and intimate.')));
+      assert.ok(prompts.some((prompt) => prompt.startsWith('CASPA PASSAGE EDITOR') && prompt.includes('Keep the keeper’s point of view.')
+        && prompt.includes('ACTUAL READINGS FROM RELATED SECTIONS')));
       assert.ok(prompts.filter((prompt) => prompt.startsWith('CASPA WHOLE-BOOK EDITOR')).length >= 2);
       const reviewed = (await get(`/api/jobs/${bookJob.id}/result`)).result;
       assert.deepEqual(reviewed.editorial, { status: 'passed', sectionsReviewed: 25, passagesRevised: 1 });
@@ -184,7 +196,8 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       assert.equal(wholeVersion.trigger, 'full-book-accepted');
       assert.ok(wholeVersion.wordCount >= 80_000);
       assert.equal(wholeVersion.chapterCount, 25);
-      assert.equal(wholeVersion.content.trim(), wholeText.trim());
+      assert.equal(wholeVersion.content, reviewed.finalText);
+      await page.setViewport({ width: 1440, height: 1000 });
 
       const heldResponse = await fetch(base + '/api/projects', {
         method: 'POST', headers: { ...auth, 'Content-Type': 'application/json' },

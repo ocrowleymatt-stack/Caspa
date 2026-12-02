@@ -327,7 +327,8 @@ asyncRoute('post', '/projects/:projectId/full-book', async (req, res) => {
   const id = queueServerCommission({
     brief: {
       title: project.title, mode: project.mode, idea, targetWordCount: target,
-      tone: String(saved.tone || ''), audience: String(saved.audience || ''), output: String(saved.output || ''),
+      tone: String(saved.tone || '').slice(0, 2000), audience: String(saved.audience || '').slice(0, 500),
+      writingNotes: String(saved.writingNotes || '').slice(0, 2500), output: String(saved.output || ''),
     },
     chapters: [],
     diagnosis: { verdict: '', inputType: 'plan', wordCount: 0, chapterCount: 0, viabilityScore: 0, suggestRebuild: false, recommendations: [], chapterSummaries: [], editorNotes: '' },

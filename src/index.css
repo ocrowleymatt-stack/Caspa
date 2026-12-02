@@ -795,3 +795,55 @@ select option {
   background-color: var(--caspa-surface) !important;
   color: var(--caspa-text) !important;
 }
+
+.caspa-desk .desk-book-panel h2 {
+  font: 600 clamp(1.7rem, 3.5vw, 2.7rem)/1.12 Georgia, serif;
+  margin: 0 0 .65rem;
+}
+.caspa-desk .desk-book-panel { margin-bottom: 16px; }
+.desk-book-status {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 18px;
+}
+.desk-book-panel progress { display: block; width: 100%; margin: .55rem 0 .7rem; accent-color: #c9a768; }
+.desk-reader-controls, .desk-brief-fields {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 12px;
+  align-items: end;
+  margin: 12px 0;
+}
+.desk-brief-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.caspa-desk .desk-reader-controls .desk-field { margin: 0; }
+.caspa-desk .desk-reader-controls select {
+  display: block;
+  width: 100%;
+  margin-top: 6px;
+  min-height: 44px;
+  padding: .45rem .7rem;
+  border: 1px solid #76644c;
+  border-radius: 8px;
+  background: #17120e;
+  color: #f4ebdc;
+}
+.caspa-desk .desk-book-panel .desk-primary,
+.caspa-desk [data-testid="new-project-form"] .desk-primary { min-height: 44px; padding-inline: 16px; }
+.desk-writing-brief { margin: 12px 0; }
+.desk-writing-brief summary { cursor: pointer; color: #d4b36a; padding: .4rem 0; }
+.desk-book-reader {
+  background: #f4ead6;
+  color: #241a13;
+  border-radius: 10px;
+  padding: clamp(20px, 5%, 56px);
+  overflow-wrap: anywhere;
+}
+.desk-book-reader h3 { margin-bottom: 1em; font: 600 1.6rem/1.25 Georgia, serif; scroll-margin-top: 100px; }
+.desk-reader-prose { max-width: 70ch; white-space: pre-wrap; font: 1.125rem/1.8 Georgia, serif; }
+.desk-reader-nav { margin-top: 12px; }
+@media (max-width: 620px) {
+  .desk-reader-controls, .desk-brief-fields { grid-template-columns: minmax(0, 1fr); }
+  .desk-reader-controls .desk-primary { width: 100%; }
+  .desk-reader-prose { font-size: 1rem; }
+}
