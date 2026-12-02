@@ -12,6 +12,25 @@ const repair = 'The keeper counted six knocks against the shutter.';
 const finding = { quote: problem, problem: 'The stock phrase flattens the passage.', direction: 'Measure the wait in physical action.' };
 const untouched = 'A green lamp blinked beneath the jetty, once, and went black.';
 
+test('whole-book excerpt references use exact manuscript text even when the quote is paraphrased', async () => {
+  const source = `${untouched}\n\n${problem}`;
+  const revised = source.replace(problem, repair);
+  const result = await editFullBook([section(0, source)], 'A keeper waits.', 'novel', async (prompt) => {
+    if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({ summary: 'The keeper waits.', findings: [] });
+    if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) {
+      assert.match(prompt, /"excerpt":1,"text":/);
+      return JSON.stringify({ findings: prompt.includes(problem) ? [
+        { ...finding, section: 1, excerpt: 1, quote: 'The keeper waited forever.' },
+      ] : [] });
+    }
+    if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) return JSON.stringify({ accepted: true, losses: [] });
+    assert.ok(prompt.includes(JSON.stringify(source)));
+    return JSON.stringify({ patches: [{ before: source, after: revised }] });
+  }, () => {}, () => {});
+  assert.equal(result.chapters[0].content, revised);
+  assert.equal(result.report.passagesRevised, 1);
+});
+
 test('a section finding gets one chance to replace a paraphrase with a source quote', async () => {
   for (const corrected of [true, false]) {
     let correctionCalls = 0;

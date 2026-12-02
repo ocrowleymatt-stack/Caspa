@@ -40,24 +40,27 @@ const words = (text: string) => text.trim().split(/\s+/).filter(Boolean).length;
 
 class FindingCorrection extends EditorialHold {}
 
-function findings(value: unknown, sources: Map<number, string>, defaultOrder?: number): Finding[] {
+function findings(value: unknown, sources: Map<number, string>, defaultOrder?: number, excerpts?: Map<number, string[]>): Finding[] {
   if (!Array.isArray(value) || value.length > 12) throw new EditorialHold('The editor returned an invalid list of findings.');
   return value.map((item) => {
-    const { section, quote, problem, direction } = (item || {}) as Record<string, unknown>;
+    const { section, quote, excerpt, problem, direction } = (item || {}) as Record<string, unknown>;
     const order = defaultOrder ?? Number(section) - 1;
     const content = sources.get(order);
-    if (typeof quote !== 'string' || !quote.trim() || quote.length > 2000 || !content?.includes(quote)
+    const validQuote = typeof quote === 'string' && quote.trim() && quote.length <= 2000 && content?.includes(quote);
+    const anchor = validQuote ? quote : typeof excerpt === 'number' && Number.isInteger(excerpt) && excerpt >= 1
+      ? excerpts?.get(order)?.[excerpt - 1] : undefined;
+    if (!anchor?.trim() || !content?.includes(anchor)
       || typeof problem !== 'string' || !problem.trim() || typeof direction !== 'string' || !direction.trim()) {
       throw new FindingCorrection('The editor returned a finding without a verifiable passage. The draft was held for another review.');
     }
-    return { order, quote, problem, direction };
+    return { order, quote: anchor, problem, direction };
   });
 }
 
-async function readFindings(complete: Completion, prompt: string, sources: Map<number, string>, order?: number) {
+async function readFindings(complete: Completion, prompt: string, sources: Map<number, string>, order?: number, excerpts?: Map<number, string[]>) {
   const parse = (review: Record<string, unknown>) => ({
     review,
-    findings: findings(review.findings, sources, order),
+    findings: findings(review.findings, sources, order, excerpts),
   });
   const review = asObject(await complete(prompt));
   try {
@@ -66,7 +69,7 @@ async function readFindings(complete: Completion, prompt: string, sources: Map<n
     if (!(error instanceof FindingCorrection)) throw error;
     return parse(asObject(await complete(`${prompt}
 
-FINDING CORRECTION: The previous assessment had a finding without a verifiable passage or a specific problem and repair. Return the complete assessment again in the same JSON format. Preserve material findings that the supplied text supports. Copy each quote as a short, exact, contiguous span from the supplied passage or from an excerpt for the stated section. Keep its punctuation and spacing. Omit a finding if you cannot ground it in the supplied text.
+FINDING CORRECTION: The previous assessment had a finding without a verifiable passage or a specific problem and repair. Return the complete assessment again in the same JSON format. Preserve material findings that the supplied text supports. Copy each quote as a short, exact, contiguous span from the supplied passage or from an excerpt for the stated section. Keep its punctuation and spacing.${excerpts ? ' If you cannot copy the quote exactly, give only the matching section and excerpt numbers for the anchor.' : ''} Omit a finding if you cannot ground it in the supplied text.
 PREVIOUS FINDINGS: ${JSON.stringify(review.findings)}`)));
   }
 }
@@ -138,17 +141,19 @@ ${text}`, new Map([[chapter.order, text]]), chapter.order);
       title: chapter.title,
       intention: chapter.summary,
       readings: readings.filter((reading) => reading.order === chapter.order).map((reading) => reading.summary),
-      excerpts: [text.slice(0, 600), text.slice(middle, middle + 480), text.slice(-900)],
+      excerpts: [text.slice(0, 600), text.slice(middle, middle + 480), text.slice(-900)]
+        .map((excerpt, index) => ({ excerpt: index + 1, text: excerpt.trim() })),
     };
   });
   const { findings: bookFindings } = await readFindings(complete, `CASPA WHOLE-BOOK EDITOR
 ${standard}
 BOOK FORMAT: ${mode}
 ${nonfiction ? 'Check that the complete reading sequence develops the argument without contradictory claims, repeated sections or questions left unanswered.' : 'Check the complete reading sequence for cumulative tension, changes in character or viewpoint, continuity, duplicated beats, abandoned promises, and an ending that follows from the book.'} Use the actual readings alongside the plan. An open ending can be deliberate. Identify a repairable section and anchor each material finding in a verbatim excerpt supplied for that section. For a missing event, anchor it where the event should be prepared, resolved, or shown.
-Return JSON only: {"findings":[{"section":1,"quote":"verbatim excerpt","problem":"specific inconsistency or weakness","direction":"specific repair"}]}. Use an empty findings array when no material issue remains.
+Return JSON only: {"findings":[{"section":1,"excerpt":1,"quote":"short verbatim span from this excerpt","problem":"specific inconsistency or weakness","direction":"specific repair"}]}. Use the numbered excerpt that actually supports each finding. If you cannot copy the quote exactly, omit the quote field and keep the section and excerpt numbers. Use an empty findings array when no material issue remains.
 AUTHOR BRIEF: ${brief}
 SECTIONS IN READING ORDER:
-${JSON.stringify(sections)}`, sources);
+${JSON.stringify(sections)}`, sources, undefined, new Map(sections.map(({ section, excerpts }) =>
+    [section - 1, excerpts.map(({ text }) => text)])));
   return { issues: [...bookFindings, ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
 }
 
