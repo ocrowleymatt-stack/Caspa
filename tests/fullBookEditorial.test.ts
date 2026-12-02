@@ -24,6 +24,7 @@ test('whole-book findings lead to a bounded repair and a separate reread', async
       assert.match(prompt, /Watch 2/);
       return JSON.stringify({ findings: prompt.includes(problem) ? [{ section: 2, ...finding }] : [] });
     }
+    if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) return JSON.stringify({ accepted: true, losses: [] });
     return JSON.stringify({ patches: [{ before: problem, after: repair }] });
   }, () => {}, (chapters) => checkpoints.push(chapters));
 
@@ -54,4 +55,34 @@ test('an empty verdict cannot pass a draft dominated by copied prose', async () 
       assert.match(prompt, /substantial share of the section/);
       return JSON.stringify({ patches: [] });
     }, () => {}, () => assert.fail('Repetitive prose must not pass without a valid repair.')), EditorialHold);
+});
+
+test('the ferry-office rewrite retries from the original when the stakes disappear', async () => {
+  const original = 'Mara was very nervous when she came into the old ferry office. The brass key would let her brother leave on the last ferry. He always left her to deal with the difficult things. She pushed the key towards him, then saw the return ticket under his thumb. She drew the key back. “What time will we get home?”';
+  const smooth = 'Mara came into the ferry office with the brass key. Rain dripped from her coat onto the floor. Her brother stood at the counter and held out his hand. She set the key down and gave it a push. The return ticket lay beneath his thumb. She drew the key back. “What time will we get home?”';
+  const repaired = 'Rain ran off Mara’s coat as she put the brass key on the ferry-office counter. “Last boat,” her brother said, holding out his hand. “And who locks up after you this time?” She pushed the key towards him, then saw the return ticket under his thumb. She drew the key back. “What time will we get home?”';
+  const sources = [section(0, original)];
+  const checkpoints: string[] = [];
+  let reviews = 0;
+  const result = await editFullBook(sources, 'Mara misreads her brother’s intention.', 'novel', async (prompt) => {
+    if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({
+      summary: 'Mara sees the ticket and realises her brother intends to return.',
+      findings: prompt.includes(original) ? [{ quote: original, problem: 'The scene names emotions it could imply.', direction: 'Dramatise the pressure.' }] : [],
+    });
+    if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [] });
+    if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) {
+      reviews++;
+      return JSON.stringify(prompt.includes(smooth) ? { accepted: false, losses: [
+        { edit: 1, quote: 'The brass key would let her brother leave on the last ferry.', reason: 'Restore why he needs the key now.' },
+        { edit: 1, quote: 'He always left her to deal with the difficult things.', reason: 'Restore the burden he leaves Mara.' },
+      ] } : { accepted: true, losses: [] });
+    }
+    if (prompt.includes('PRESERVATION FEEDBACK')) assert.match(prompt, /Restore the burden he leaves Mara/);
+    return JSON.stringify({ patches: [{ before: original, after: prompt.includes('PRESERVATION FEEDBACK') ? repaired : smooth }] });
+  }, () => {}, (chapters) => checkpoints.push(chapters[0].content));
+
+  assert.equal(reviews, 2);
+  assert.equal(result.chapters[0].content, repaired);
+  assert.deepEqual(checkpoints, [repaired]);
+  assert.equal(sources[0].content, original);
 });

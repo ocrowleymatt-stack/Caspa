@@ -134,7 +134,7 @@ ${JSON.stringify(sections)}`));
   return { issues: [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
 }
 
-function splice(text: string, changes: unknown, related: Finding[], section: number): string {
+function splice(text: string, changes: unknown, related: Finding[], section: number) {
   if (!Array.isArray(changes) || !changes.length || changes.length > 12) {
     throw new EditorialHold(`The editor supplied no usable repairs for section ${section}.`);
   }
@@ -161,7 +161,42 @@ function splice(text: string, changes: unknown, related: Finding[], section: num
   if (!revised.trim() || words(revised) < words(text) * 0.85 || words(revised) > words(text) * 1.25) {
     throw new EditorialHold(`The proposed changes to section ${section} alter too much of the draft.`);
   }
-  return revised;
+  return {
+    content: revised,
+    edits: edits.map(({ start, end, after }) => ({
+      before: text.slice(start, end),
+      after,
+      preceding: text.slice(Math.max(0, start - 500), start),
+      following: text.slice(end, end + 500),
+    })),
+  };
+}
+
+async function reviewPreservation(
+  complete: Completion, brief: string, mode: string, section: string,
+  context: { section: number; summary: string }[],
+  edits: ReturnType<typeof splice>['edits'],
+): Promise<string[]> {
+  const verdict = asObject(await complete(`CASPA EDIT PRESERVATION REVIEW
+Take a fresh editorial reading of these actual changes. Prioritise the author's brief. For each change, compare what a reader can infer before and after, including the surrounding text. Reject loss or distortion of character motivation, practical stakes, relationship pressure, plot causality, distinctive voice, or the setup and payoff of a turn. For nonfiction, check meaning, qualifications, facts, quotations and attribution. Accept equivalent meaning conveyed through action, image or dialogue. A shorter or smoother passage is no justification for a loss.
+Return JSON only: {"accepted":true,"losses":[]} when nothing essential was lost. Otherwise return {"accepted":false,"losses":[{"edit":1,"quote":"exact words from that edit's before text","reason":"what essential meaning was lost and why it matters"}]}. Number edits from 1.
+BOOK FORMAT: ${mode}
+BOOK BRIEF: ${brief}
+SECTION: ${section}
+RELATED SECTIONS: ${JSON.stringify(context)}
+CHANGES: ${JSON.stringify(edits)}`));
+  if (verdict.accepted === true && Array.isArray(verdict.losses) && verdict.losses.length === 0) return [];
+  if (verdict.accepted !== false || !Array.isArray(verdict.losses) || !verdict.losses.length || verdict.losses.length > 12) {
+    throw new EditorialHold('The preservation reviewer returned an invalid verdict.');
+  }
+  return verdict.losses.map((item) => {
+    const { edit, quote, reason } = (item || {}) as Record<string, unknown>;
+    if (typeof edit !== 'number' || !Number.isInteger(edit) || typeof quote !== 'string' || !quote.trim()
+      || !edits[edit - 1]?.before.includes(quote) || typeof reason !== 'string' || !reason.trim()) {
+      throw new EditorialHold('The preservation reviewer returned an ungrounded verdict.');
+    }
+    return `Preserve what this passage establishes: ${JSON.stringify(quote)}. ${reason}`;
+  });
 }
 
 export async function editFullBook(
@@ -194,7 +229,7 @@ export async function editFullBook(
         const context = readings.filter(({ order }) => order !== chapter.order
           && (Math.abs(order - chapter.order) === 1 || order === chapters[0].order || order === chapters.at(-1)?.order))
           .map(({ order, summary }) => ({ section: order + 1, summary }));
-        const raw = await complete(`CASPA PASSAGE EDITOR
+        const prompt = `CASPA PASSAGE EDITOR
 BOOK FORMAT: ${mode}
 BOOK BRIEF: ${brief}
 SECTION ${chapter.order + 1}: ${chapter.title}
@@ -203,10 +238,19 @@ Return JSON only: {"patches":[{"before":"exact unique span in this section","aft
 ACTUAL READINGS FROM RELATED SECTIONS: ${JSON.stringify(context)}
 FINDINGS: ${JSON.stringify(related)}
 SECTION TEXT:
-${text}`);
-        const { patches } = asObject(raw);
-        const content = splice(text, patches, related, chapter.order + 1);
-        return { chapter: { ...chapter, content, wordCount: words(content), updatedAt: Date.now() }, count: (patches as unknown[]).length };
+${text}`;
+        let feedback: string[] = [];
+        for (let attempt = 0; attempt < 2; attempt++) {
+          const { patches } = asObject(await complete(feedback.length
+            ? `${prompt}\n\nPRESERVATION FEEDBACK ON THE REJECTED EDIT: ${JSON.stringify(feedback)}\nRetry against the original section above.`
+            : prompt));
+          const { content, edits } = splice(text, patches, related, chapter.order + 1);
+          feedback = await reviewPreservation(complete, brief, mode, chapter.title, context, edits);
+          if (!feedback.length) {
+            return { chapter: { ...chapter, content, wordCount: words(content), updatedAt: Date.now() }, count: edits.length };
+          }
+        }
+        throw new EditorialHold(`The rewrite still loses essential meaning in section ${chapter.order + 1}. The original passage was kept.`);
       }));
       const replacements = new Map(batch.map((entry) => [entry.chapter.order, entry.chapter]));
       chapters = chapters.map((chapter) => replacements.get(chapter.order) || chapter);

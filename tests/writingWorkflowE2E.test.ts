@@ -57,6 +57,8 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
           };
         } else if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) {
           answer = { findings: [] };
+        } else if (prompt.startsWith('CASPA EDIT PRESERVATION REVIEW')) {
+          answer = { accepted: true, losses: [] };
         } else if (prompt.startsWith('CASPA PASSAGE EDITOR')) {
           answer = { patches: [{ before: stockLine, after: revisedLine }] };
         }
