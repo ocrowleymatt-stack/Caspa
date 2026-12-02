@@ -46,8 +46,8 @@ test('an ambiguous edit cannot modify the draft or pass review', async () => {
 });
 
 test('an empty verdict cannot pass a draft dominated by copied prose', async () => {
-  const repeated = 'The keeper counted twelve bells and waited for the rocking lamp to stop. ';
-  await assert.rejects(editFullBook([section(0, repeated.repeat(20))], 'A keeper waits.', 'novel',
+  const repeated = Array.from({ length: 20 }, (_, index) => `The keeper counted ${index + 1} bells and waited for the rocking lamp to stop.`).join(' ');
+  await assert.rejects(editFullBook([section(0, repeated)], 'A keeper waits.', 'novel',
     async (prompt) => {
       if (prompt.startsWith('CASPA SECTION EDITOR')) return JSON.stringify({ summary: 'The keeper waits.', findings: [] });
       if (prompt.startsWith('CASPA WHOLE-BOOK EDITOR')) return JSON.stringify({ findings: [] });

@@ -899,7 +899,7 @@ export default function HybridWorkspace() {
                             </div>
                             {versions.length > 0 && <p className="desk-muted">This project already has a saved manuscript. You can still read the generated draft here.</p>}
                             {!versions.length && unsavedManuscript && <p className="desk-muted">Clear the unsaved changes on your writing page before keeping this draft.</p>}
-                            <article className="desk-book-reader" aria-label="Full book preview">
+                            <article className="desk-book-reader manuscript-page" aria-label="Full book preview">
                               <h3 ref={readerHeading} tabIndex={-1}>{readerSection.title}</h3>
                               <div className="desk-reader-prose">{readerSection.content}</div>
                             </article>

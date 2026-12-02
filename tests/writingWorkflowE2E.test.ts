@@ -34,8 +34,10 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
     const stockLine = 'For what felt like an eternity, the keeper watched the gap.';
     const revisedLine = 'The keeper kept his finger on the minute hand until the light returned.';
     const bookFindings = [{ quote: stockLine, problem: 'The generic time phrase dulls the wait.', direction: 'Give the wait a physical measure.' }];
+    const directions = ['north', 'south', 'east', 'west', 'seaward', 'landward', 'upstream', 'downstream', 'port', 'starboard'];
+    const landmarks = ['pier', 'shed', 'jetty', 'boathouse', 'stair', 'rope', 'wall', 'rail', 'dock', 'slipway'];
     const draftSection = (section: number) => Array.from({ length: 247 }, (_, index) =>
-      `Buoy ${index + 1} passed as the keeper lifted watch ${section} lamp towards the rail.`).join(' ');
+      `Buoy ${index + 1} passed ${directions[index % 10]} as the keeper lifted watch ${section} lamp towards the ${landmarks[Math.floor(index / 10) % 10]}.`).join(' ');
     let releaseLastSection: () => void;
     const lastSectionReady = new Promise<void>((resolve) => { releaseLastSection = resolve; });
     const provider = createServer(async (req, res) => {
@@ -176,6 +178,20 @@ test('writing desk: full book, chapter preview, import, reconstruction, continua
       const readSection = () => page.$eval('[aria-label="Full book preview"]', (section) => section.textContent || '');
       const firstSection = await readSection();
       assert.match(firstSection, /^Last Signal/);
+      const [headingColor, readerBackground] = await page.$eval('.desk-book-reader h3', (heading) => [
+        getComputedStyle(heading).color, getComputedStyle(heading.parentElement!).backgroundColor,
+      ]);
+      const luminance = (color: string) => {
+        const channels = (color.match(/[\d.]+/g) || []).slice(0, 3).map((value) => {
+          const channel = Number(value) / 255;
+          return channel <= 0.04045 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2];
+      };
+      const foreground = luminance(headingColor);
+      const background = luminance(readerBackground);
+      const readerContrast = (Math.max(foreground, background) + 0.05) / (Math.min(foreground, background) + 0.05);
+      assert.ok(readerContrast >= 4.5, `Reader heading contrast is ${readerContrast.toFixed(2)}:1`);
       assert.ok(firstSection.includes(revisedLine));
       assert.ok(!firstSection.includes(stockLine));
       await page.setViewport({ width: 390, height: 844 });

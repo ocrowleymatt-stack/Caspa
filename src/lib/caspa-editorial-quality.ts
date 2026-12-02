@@ -11,7 +11,12 @@ export type EditorialFlag = {
   explanation: string;
 };
 const STOCK = /\b(?:little did (?:he|she|they) know|for what felt like an eternity|a shiver ran down (?:his|her|their) spine)\b/gi;
-export function scanProse(text: string): EditorialFlag[] {
+export function normaliseSentence(text: string, ignoreNumbers: boolean): string {
+  const sentence = ignoreNumbers ? text.replace(/\p{N}+/gu, '0') : text;
+  return sentence.toLocaleLowerCase('en-GB').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+}
+
+export function scanProse(text: string, options: { ignoreNumbers?: boolean } = {}): EditorialFlag[] {
   const result: EditorialFlag[] = [];
   const seen = new Map<string, number>();
   const openings = new Map<string, number>();
@@ -20,7 +25,7 @@ export function scanProse(text: string): EditorialFlag[] {
     const raw = m[0], sentence = raw.trim();
     if (!sentence) continue;
     const start = (m.index ?? 0) + raw.indexOf(sentence);
-    const normalized = sentence.toLocaleLowerCase("en-GB").replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+    const normalized = normaliseSentence(sentence, options.ignoreNumbers === true);
     if (normalized.length >= 35 && seen.has(normalized)) {
       result.push({kind:"repeated-sentence",start,end:start+sentence.length,excerpt:sentence,explanation:"Sentence repeats an earlier sentence; review in context."});
     }

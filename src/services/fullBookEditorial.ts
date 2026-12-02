@@ -1,5 +1,5 @@
 import type { Chapter } from '../types';
-import { scanProse } from '../lib/caspa-editorial-quality';
+import { normaliseSentence, scanProse } from '../lib/caspa-editorial-quality';
 import { extractJsonObject } from './workspaceCouncil';
 
 type Completion = (prompt: string) => Promise<string>;
@@ -58,16 +58,20 @@ function signals(text: string) {
   return scanProse(text).slice(0, 18).map(({ kind, excerpt }) => ({ kind, excerpt: excerpt.slice(0, 180) }));
 }
 
-function severeRepetition(chapters: Chapter[]): Finding[] {
+function severeRepetition(chapters: Chapter[], ignoreNumbers: boolean): Finding[] {
   const result: Finding[] = [];
   for (const chapter of chapters) {
-    const counts = new Map<string, number>();
-    for (const { kind, excerpt } of scanProse(chapter.content || '')) {
-      if (kind === 'repeated-sentence') counts.set(excerpt, (counts.get(excerpt) || 0) + 1);
+    const counts = new Map<string, { quote: string; repeats: number }>();
+    for (const { kind, excerpt } of scanProse(chapter.content || '', { ignoreNumbers })) {
+      if (kind !== 'repeated-sentence') continue;
+      const key = normaliseSentence(excerpt, ignoreNumbers);
+      const matches = counts.get(key);
+      if (matches) matches.repeats++;
+      else counts.set(key, { quote: excerpt, repeats: 1 });
     }
-    for (const [quote, repeats] of counts) {
+    for (const { quote, repeats } of counts.values()) {
       if (repeats < 3 || repeats * words(quote) < words(chapter.content || '') * 0.08) continue;
-      result.push({ order: chapter.order, quote, problem: 'One sentence occupies a substantial share of the section through exact repetition.',
+      result.push({ order: chapter.order, quote, problem: 'One sentence pattern occupies a substantial share of the section through repetition.',
         direction: 'Keep intended echoes and replace copy-like repetition with specific action or progression. Use a unique surrounding passage as the patch anchor.' });
       break;
     }
@@ -127,7 +131,7 @@ Return JSON only: {"findings":[{"section":1,"quote":"verbatim excerpt","problem"
 AUTHOR BRIEF: ${brief}
 SECTIONS IN READING ORDER:
 ${JSON.stringify(sections)}`));
-  return { issues: [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters)], readings };
+  return { issues: [...findings(book.findings, sources), ...readings.flatMap((reading) => reading.findings), ...severeRepetition(chapters, !nonfiction)], readings };
 }
 
 function splice(text: string, changes: unknown, related: Finding[], section: number): string {
