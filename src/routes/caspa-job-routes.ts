@@ -66,6 +66,9 @@ router.get('/:id/result', (req, res) => {
 router.post('/:id/retry', (req, res) => {
   const job = getUserJob(requestUser(res).id, req.params.id);
   if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
+  if (job.status === 'queued' || job.status === 'running' || (job.status === 'complete' && !job.input)) {
+    return res.json({ success: true, data: jobSummary(job) });
+  }
   if (job.type !== 'commission' || (!job.input && !job.checkpoint)) return res.status(409).json({ success: false, message: 'This job has no resumable checkpoint', code: 'JOB_NOT_RESUMABLE' });
   updateJob(job.id, { status: 'queued', error: undefined, stage: 'retry-queued' });
   setTimeout(() => void runServerCommission(job.id), 0);

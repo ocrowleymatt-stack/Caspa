@@ -1,8 +1,10 @@
 import type { Chapter } from '../types';
 import type { CommissionScope, Diagnosis } from '../types/commission';
 import type { StoryPromise } from '../types/promise';
+import { editFullBook, EditorialHold } from './fullBookEditorial';
 import { createJob, getJob, listRecentJobs, updateJob } from './jobQueueService';
 import { routeAtlasPrompt } from './routerFallbackBridge';
+import { applyWritingCraft, authorialVoiceForMode } from './serverAiHelper';
 
 export interface ServerCommissionBrief {
   title: string;
@@ -12,6 +14,7 @@ export interface ServerCommissionBrief {
   output: string;
   audience: string;
   targetWordCount?: number;
+  writingNotes?: string;
 }
 
 export interface ServerCommissionPayload {
@@ -21,6 +24,7 @@ export interface ServerCommissionPayload {
   selectedRecommendationIds: string[];
   scope: CommissionScope;
   autoResearch?: boolean;
+  fromBrief?: boolean;
   promises?: StoryPromise[];
 }
 
@@ -28,6 +32,7 @@ type Checkpoint = {
   chapters: Chapter[];
   completedOrders: number[];
   phase: string;
+  editorialRevisions?: number;
 };
 
 type QualityIssue = {
@@ -53,10 +58,11 @@ function totalWords(chapters: Chapter[]): number {
   return chapters.reduce((sum, chapter) => sum + countWords(chapter.content), 0);
 }
 
-function targetWords(brief: ServerCommissionBrief): number {
+function targetWords(brief: ServerCommissionBrief, fromBrief = false): number {
   const supplied = typeof brief.targetWordCount === 'number' && Number.isFinite(brief.targetWordCount) && brief.targetWordCount > 0
     ? Math.round(brief.targetWordCount)
     : 0;
+  if (fromBrief && supplied) return supplied;
   const mode = (brief.mode || '').toLowerCase();
 
   if (mode === 'nonfiction') return supplied >= 5000 ? supplied : 50000;
@@ -109,11 +115,13 @@ async function callAi(
   useWebSearch = false,
   intelligenceMode: IntelligenceMode = 'balanced',
   taskHint: TaskHint = 'long',
+  json = false,
 ): Promise<string> {
   const deadline = intelligenceMode === 'speed' ? SPEED_CALL_DEADLINE_MS : STANDARD_CALL_DEADLINE_MS;
   const routed = await Promise.race([
     routeAtlasPrompt(prompt, {
       maxTokens,
+      json,
       useSearch: useWebSearch,
       mode: intelligenceMode,
       task: taskHint,
@@ -135,11 +143,12 @@ async function callAiWithRetry(
   attempts = 3,
   intelligenceMode: IntelligenceMode = 'balanced',
   taskHint: TaskHint = 'long',
+  json = false,
 ): Promise<string> {
   let last: unknown = null;
   for (let attempt = 1; attempt <= attempts; attempt += 1) {
     try {
-      return await callAi(prompt, maxTokens, useWebSearch, intelligenceMode, taskHint);
+      return await callAi(prompt, maxTokens, useWebSearch, intelligenceMode, taskHint, json);
     } catch (error) {
       last = error;
       if (attempt < attempts) await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
@@ -171,6 +180,14 @@ function bookOwnershipMap(chapters: Chapter[]): string {
     .slice(0, 18000);
 }
 
+function authorDirections(brief: ServerCommissionBrief): string {
+  return [
+    brief.tone && `Requested voice: ${brief.tone}`,
+    brief.audience && `Intended reader: ${brief.audience}`,
+    brief.writingNotes && `Author’s writing notes: ${brief.writingNotes}`,
+  ].filter(Boolean).join('\n');
+}
+
 function chapterPrompt(payload: ServerCommissionPayload, working: Chapter[], chapter: Chapter, chapterTarget: number): string {
   const brief = payload.brief;
   const directives = selectedDirectives(payload);
@@ -184,7 +201,8 @@ MODE: ${brief.mode}
 AUDIENCE: ${brief.audience || 'General reader'}
 TONE: ${brief.tone || 'Clear and controlled'}
 BOOK PURPOSE / PREMISE: ${brief.idea || ''}
-FULL BOOK TARGET: ${targetWords(brief).toLocaleString()} words
+${authorDirections(brief)}
+FULL BOOK TARGET: ${targetWords(brief, payload.fromBrief).toLocaleString()} words
 THIS CHAPTER TARGET: ${chapterTarget.toLocaleString()} words. Acceptable range ${Math.round(chapterTarget * 0.92).toLocaleString()}–${Math.round(chapterTarget * 1.08).toLocaleString()} words.
 
 ${nonfictionContract(brief)}
@@ -205,8 +223,11 @@ ${continuityBefore(working, chapter.order) || '[First chapter]'}
 RULES:
 - The target word count is a production requirement, not a suggestion.
 - Output the finished chapter only; no task notes or word-count commentary.
+${payload.fromBrief ? '- Follow the author’s requested voice, viewpoint and writing notes. Return the chapter body without repeating the chapter title. Deliver the final turn of the book in the final chapter.' : ''}
 - Preserve continuity and do not reintroduce the whole book at every chapter.
-- Never repeat definitions, drug profiles, frameworks, examples, checklists or tables already owned by another chapter unless a short cross-reference is genuinely necessary.
+${payload.fromBrief && !isNonfiction(brief)
+    ? '- Avoid repeating introductions, scenes or revelations. Let deliberate echoes change meaning as the story develops.'
+    : '- Never repeat definitions, drug profiles, frameworks, examples, checklists or tables already owned by another chapter unless a short cross-reference is genuinely necessary.'}
 - Do not use filler to reach length. Add missing substance instead.
 - Never silently abandon an approved fix or promised topic.
 - Use Markdown headings only where appropriate to this book type.`;
@@ -224,6 +245,7 @@ BOOK: ${brief.title || 'Untitled'}
 AUDIENCE: ${brief.audience || 'General reader'}
 TONE: ${brief.tone || 'Clear and controlled'}
 BOOK PURPOSE: ${brief.idea || ''}
+${authorDirections(brief)}
 ${nonfictionContract(brief)}
 
 BOOK OWNERSHIP MAP:
@@ -240,7 +262,9 @@ ${directives.length ? directives.map((d) => `- ${d}`).join('\n') : '- Complete t
 ADD APPROXIMATELY ${targetAdd.toLocaleString()} NEW WORDS OF GENUINELY USEFUL MATERIAL.
 - Return ONLY the new material to append, not the original chapter.
 - Do not repeat, recap or paraphrase material already present or material assigned to another chapter.
-- Prefer missing explanation, practical detail, worked examples, distinctions, cautions, decision aids, evidence-aware context, tables/boxes/figures, and reader questions that materially improve this chapter.
+${payload.fromBrief && !isNonfiction(brief)
+    ? '- Follow the author’s voice and writing notes. Develop an underwritten scene through choices, consequences or earned revelation. Carry the events and viewpoint into the next chapter without adding a new subplot to fill space.'
+    : '- Prefer missing explanation, practical detail, worked examples, distinctions, cautions, decision aids, evidence-aware context, tables/boxes/figures, and reader questions that materially improve this chapter.'}
 - Do not invent evidence or citations. Omit unsupported high-stakes specifics rather than inserting placeholders.
 - Make the addition read as a natural continuation of this chapter, with headings only when useful.
 - Aim for ${Math.round(targetAdd * 0.95).toLocaleString()}–${Math.round(targetAdd * 1.15).toLocaleString()} new words.
@@ -250,21 +274,34 @@ ${continuityBefore(working, chapter.order) || '[First chapter]'}`;
 }
 
 async function rebuildArchitecture(payload: ServerCommissionPayload, chapters: Chapter[]): Promise<Chapter[]> {
-  const target = targetWords(payload.brief);
+  const target = targetWords(payload.brief, payload.fromBrief);
   const source = chapters.map((c) => `# ${c.title}\n${c.summary}\n${c.content}`).join('\n\n').slice(0, 90000);
-  const prompt = `Rebuild the architecture of this ${payload.brief.mode} book into a coherent chapter plan capable of supporting ${target.toLocaleString()} finished words.
+  const sections = Math.max(target >= 3000 ? 2 : 1, Math.ceil(target / 3200));
+  const creation = payload.fromBrief
+    ? `Plan the complete manuscript from opening through resolution. Return exactly ${sections} chapters or sections. Specify what changes in each section, what carries into the next, and how the final section resolves what the opening establishes. This is the internal plan for a full draft.`
+    : '';
+  const prompt = `${payload.fromBrief ? 'Plan the complete book from the author’s brief.' : 'Rebuild the existing book plan.'}
+Rebuild the architecture of this ${payload.brief.mode} book into a coherent chapter plan capable of supporting ${target.toLocaleString()} finished words.
 Return JSON only: {"chapters":[{"title":"...","summary":"specific chapter purpose, required coverage, and what this chapter must NOT duplicate from neighbouring chapters"}]}.
 Preserve valuable source material and all important reader promises. Avoid essay-bundle structure. Give every chapter one distinct editorial job. Aim for enough chapters to give each chapter a practical 2,000–4,500 word allocation where appropriate.
+${creation}
 
 ${nonfictionContract(payload.brief)}
 
 BOOK PURPOSE: ${payload.brief.idea}
+${authorDirections(payload.brief)}
 SOURCE:\n${source}`;
   const text = await callAiWithRetry(prompt, 6000, false, 2, 'balanced', 'reasoning');
   const match = text.match(/\{[\s\S]*\}/);
   if (!match) throw new Error('Rebuild architecture returned no usable JSON');
   const parsed = JSON.parse(match[0]);
   if (!Array.isArray(parsed.chapters) || !parsed.chapters.length) throw new Error('Rebuild architecture returned no chapters');
+  if (payload.fromBrief && (parsed.chapters.length !== sections || parsed.chapters.some((chapter: any) =>
+    typeof chapter?.title !== 'string' || !chapter.title.trim() || /[\r\n]/.test(chapter.title)
+    || typeof chapter?.summary !== 'string' || !chapter.summary.trim())
+    || new Set(parsed.chapters.map((chapter: any) => chapter.title.trim().toLowerCase())).size !== sections)) {
+    throw new Error(`The planner did not return ${sections} distinct, usable sections. Retry to generate a complete plan.`);
+  }
   return parsed.chapters.map((c: any, index: number) => ({
     id: `${Date.now()}-${index}-${Math.random().toString(36).slice(2)}`,
     title: String(c.title || `Chapter ${index + 1}`),
@@ -403,10 +440,9 @@ async function runFinalQa(payload: ServerCommissionPayload, chapters: Chapter[],
   return working;
 }
 
-export function queueServerCommission(payload: ServerCommissionPayload): string {
-  const job = createJob('commission', 'queued');
-  updateJob(job.id, { status: 'queued', progress: 0, stage: 'queued', input: payload as any });
-  setTimeout(() => void runServerCommission(job.id), 0);
+export function queueServerCommission(payload: ServerCommissionPayload, options?: { projectId: string; idempotencyKey: string }): string {
+  const job = createJob('commission', 'queued', { ...options, input: payload as unknown as Record<string, unknown> });
+  if (job.status === 'queued') setTimeout(() => void runServerCommission(job.id), 0);
   return job.id;
 }
 
@@ -418,20 +454,21 @@ export async function runServerCommission(jobId: string): Promise<void> {
 
   try {
     const payload = job.input as unknown as ServerCommissionPayload;
+    const writingVoice = payload.fromBrief ? authorialVoiceForMode(payload.brief.mode) : 'none';
     const existingCheckpoint = job.checkpoint as unknown as Checkpoint | undefined;
     let working = existingCheckpoint?.chapters?.length ? existingCheckpoint.chapters : [...payload.chapters].sort((a, b) => a.order - b.order);
     const completedOrders = new Set<number>(existingCheckpoint?.completedOrders || []);
 
     updateJob(jobId, { status: 'running', stage: existingCheckpoint ? `resuming:${totalWords(working)}-words` : 'starting', progress: Math.max(job.progress || 0, 2), error: undefined });
 
-    if (!existingCheckpoint && (payload.scope.type === 'rebuild' || payload.diagnosis.recommendations.some((r) => payload.selectedRecommendationIds.includes(r.id) && r.actionType === 'rebuild'))) {
-      updateJob(jobId, { stage: 'rebuilding', progress: 6 });
+    if (!existingCheckpoint && (payload.fromBrief || payload.scope.type === 'rebuild' || payload.diagnosis.recommendations.some((r) => payload.selectedRecommendationIds.includes(r.id) && r.actionType === 'rebuild'))) {
+      updateJob(jobId, { stage: payload.fromBrief ? 'planning' : 'rebuilding', progress: 6 });
       working = await rebuildArchitecture(payload, working);
       updateJob(jobId, { checkpoint: { chapters: working, completedOrders: [], phase: 'rebuilding' } as any, stage: 'rebuilding', progress: 12 });
     }
 
-    const fullTarget = targetWords(payload.brief);
-    const chapterTarget = Math.max(600, Math.round(fullTarget / Math.max(1, working.length)));
+    const fullTarget = targetWords(payload.brief, payload.fromBrief);
+    const chapterTarget = Math.max(payload.fromBrief ? 250 : 600, Math.round(fullTarget / Math.max(1, working.length)));
     const scoped = chaptersInScope(working, payload.scope);
     const targets = scoped.filter((c) => !completedOrders.has(c.order));
 
@@ -439,7 +476,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
       const chapter = targets[index];
       const pct = 15 + Math.round(((index + 1) / Math.max(1, targets.length)) * 62);
       updateJob(jobId, { status: 'running', stage: `writing:${chapter.order + 1}:${chapter.title}:${totalWords(working)}/${fullTarget}-words`, progress: pct });
-      const prompt = chapterPrompt(payload, working, chapter, chapterTarget);
+      const prompt = applyWritingCraft(chapterPrompt(payload, working, chapter, chapterTarget), writingVoice);
       const maxTokens = Math.min(16000, Math.max(2500, Math.ceil(chapterTarget * 1.65)));
       const content = await callAiWithRetry(prompt, maxTokens, Boolean(payload.autoResearch && isNonfiction(payload.brief)), 2, 'balanced', 'creative');
       working = working.map((c) => c.order === chapter.order ? {
@@ -486,7 +523,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
           const additions = await Promise.all(batch.map(async ({ chapter, deficit }) => {
             const stillNeeded = Math.max(350, recoveryGoal - beforeBatchWords);
             const addWords = Math.min(Math.max(share, deficit), Math.max(650, Math.ceil(stillNeeded / Math.max(1, batch.length))));
-            const prompt = expansionPrompt(payload, snapshot, chapter, addWords);
+            const prompt = applyWritingCraft(expansionPrompt(payload, snapshot, chapter, addWords), writingVoice);
             const maxTokens = Math.min(6500, Math.max(1200, Math.ceil(addWords * 1.45)));
             const addition = await callAiWithRetry(prompt, maxTokens, false, 2, 'speed', 'creative');
             return { order: chapter.order, addition };
@@ -515,14 +552,33 @@ export async function runServerCommission(jobId: string): Promise<void> {
       }
     }
 
-    updateJob(jobId, { stage: `final-qa:${totalWords(working)}/${fullTarget}-words`, progress: 96, checkpoint: { chapters: working, completedOrders: [...completedOrders], phase: 'pre-final-qa' } as any });
+    const editorialRevisions = existingCheckpoint?.editorialRevisions || 0;
+    updateJob(jobId, { stage: `final-qa:${totalWords(working)}/${fullTarget}-words`, progress: 96,
+      checkpoint: { chapters: working, completedOrders: [...completedOrders], phase: 'pre-final-qa', editorialRevisions } });
     working = await runFinalQa(payload, working, jobId, completedOrders);
+    const editorial = payload.fromBrief ? await editFullBook(
+      working,
+      [payload.brief.idea, authorDirections(payload.brief)].filter(Boolean).join('\n'),
+      payload.brief.mode,
+      (prompt) => callAiWithRetry(prompt, 6500, false, 2, 'balanced', 'reasoning', true),
+      (stage) => updateJob(jobId, { stage: `final-qa:editorial:${stage}`, progress: 97 }),
+      (chapters, editorialRevisions) => updateJob(jobId, {
+        checkpoint: { chapters, completedOrders: [...completedOrders], phase: 'editorial', editorialRevisions },
+      }),
+      editorialRevisions,
+    ) : undefined;
+    if (editorial) {
+      working = editorial.chapters;
+      if (detectQualityIssues(working, payload.brief).length) {
+        throw new EditorialHold('The reviewed manuscript still has unresolved factual or production checks.');
+      }
+    }
 
     if (scopeNeedsFullBook(payload.scope)) {
       const minWords = Math.round(fullTarget * 0.95);
       const finalWords = totalWords(working);
       if (finalWords < minWords) {
-        throw new Error(`Final QA improved quality but reduced the manuscript below production length: ${finalWords.toLocaleString()} / ${fullTarget.toLocaleString()} words. Checkpoint retained for targeted expansion.`);
+        throw new EditorialHold(`Final QA reduced the manuscript below production length: ${finalWords.toLocaleString()} / ${fullTarget.toLocaleString()} words. Checkpoint retained for targeted expansion.`);
       }
     }
 
@@ -536,7 +592,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
       status: 'complete',
       progress: 100,
       stage: `complete:${words}/${fullTarget}-words`,
-      result: { finalText: artefact, artefact, chapters: working, words, targetWords: fullTarget, promises: payload.promises || [], project: payload.brief },
+      result: { finalText: artefact, artefact, chapters: working, words, targetWords: fullTarget, promises: payload.promises || [], project: payload.brief, ...(editorial ? { fullBook: true, editorial: editorial.report } : {}) },
       input: undefined,
       checkpoint: undefined,
     });
@@ -544,7 +600,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
     const latest = getJob(jobId);
     const checkpoint = latest?.checkpoint as unknown as Checkpoint | undefined;
     const message = error instanceof Error ? error.message : 'Server commission failed';
-    if (checkpoint?.chapters?.length) {
+    if (checkpoint?.chapters?.length && !job.input.fromBrief) {
       const held = [...checkpoint.chapters].sort((a, b) => a.order - b.order);
       const artefact = held.map((c) => `# ${c.title}\n\n${c.content || ''}`).join('\n\n---\n\n');
       const words = totalWords(held);
@@ -567,7 +623,7 @@ export async function runServerCommission(jobId: string): Promise<void> {
     } else {
       updateJob(jobId, {
         status: 'failed',
-        stage: 'failed',
+        stage: error instanceof EditorialHold || latest?.stage?.startsWith('final-qa:editorial:') ? 'editorial-hold' : 'failed',
         error: message,
       });
     }

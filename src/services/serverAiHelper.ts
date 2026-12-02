@@ -67,9 +67,14 @@ export function applyAuthorialVoice(prompt: string, requested: AuthorialVoice | 
   return `${marker}\n${master.trim()}\n[END O’CROWLEY MASTER CONTROL]\n\n[CURRENT CASPA TASK]\n${prompt}`;
 }
 
+export function applyWritingCraft(prompt: string, voice: AuthorialVoice): string {
+  const controlledPrompt = applyAuthorialVoice(prompt, voice);
+  return voice === 'fiction' ? `${controlledPrompt}\n\n${FICTION_HUMANITY_CONTRACT}` : controlledPrompt;
+}
+
 async function enrichCreativePrompt(prompt: string, requested: AuthorialVoice | 'auto' = 'auto') {
   const voice = requested === 'auto' ? inferAuthorialVoice(prompt) : requested;
-  const controlledPrompt = applyAuthorialVoice(prompt, voice);
+  const controlledPrompt = applyWritingCraft(prompt, voice);
   if (voice !== 'fiction') return controlledPrompt;
   let stimulus = '';
   try {
@@ -77,7 +82,7 @@ async function enrichCreativePrompt(prompt: string, requested: AuthorialVoice | 
   } catch {
     // Optional anti-pattern stimulus must never block writing.
   }
-  return `${controlledPrompt}\n\n${FICTION_HUMANITY_CONTRACT}${stimulus ? `\n\n${stimulus}` : ''}`;
+  return stimulus ? `${controlledPrompt}\n\n${stimulus}` : controlledPrompt;
 }
 
 export async function callServerAi(

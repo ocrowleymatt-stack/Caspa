@@ -1,6 +1,6 @@
 import { GoogleGenAI } from '@google/genai';
 
-export type CloudProvider = 'grok' | 'gemini' | 'openai' | 'claude' | 'venice';
+export type CloudProvider = 'grok' | 'gemini' | 'openai' | 'claude' | 'venice' | 'hetzner';
 export type IntelligenceMode = 'speed' | 'balanced' | 'god';
 export type TaskKind = 'fast' | 'creative' | 'reasoning' | 'factual' | 'legal' | 'synthesis' | 'long' | 'council';
 
@@ -20,6 +20,7 @@ export interface RoutedCloudResult {
 }
 
 const CATALOG_TTL_MS = 10 * 60_000;
+const HETZNER_API = 'https://inference.hetzner.com/v1';
 const catalogCache = new Map<CloudProvider, { at: number; ids: string[] }>();
 
 const SYSTEM_BASE = 'You are a high-precision literary, analytical and drafting engine. Follow the user task exactly, preserve factual boundaries, avoid filler, and prefer concrete useful output over generic commentary.';
@@ -78,6 +79,7 @@ function envKey(provider: CloudProvider): string {
     case 'openai': return process.env.OPENAI_API_KEY || process.env.VITE_OPENAI_API_KEY || '';
     case 'claude': return process.env.ANTHROPIC_API_KEY || process.env.VITE_ANTHROPIC_API_KEY || '';
     case 'venice': return process.env.VENICE_API_KEY || process.env.VITE_VENICE_API_KEY || '';
+    case 'hetzner': return process.env.HETZNER_INFERENCE_TOKEN?.trim() || '';
   }
 }
 
@@ -105,6 +107,7 @@ export async function discoverCloudModels(provider: CloudProvider, force = false
     else if (provider === 'grok') data = await fetchJson('https://api.x.ai/v1/models', { Authorization: `Bearer ${key}` });
     else if (provider === 'claude') data = await fetchJson('https://api.anthropic.com/v1/models', { 'x-api-key': key, 'anthropic-version': '2023-06-01' });
     else if (provider === 'gemini') data = await fetchJson(`https://generativelanguage.googleapis.com/v1beta/models?key=${encodeURIComponent(key)}`);
+    else if (provider === 'hetzner') data = await fetchJson(`${HETZNER_API}/models`, { Authorization: `Bearer ${key}` });
     else data = await fetchJson('https://api.venice.ai/api/v1/models', { Authorization: `Bearer ${key}` });
     const ids = parseModelIds(data);
     catalogCache.set(provider, { at: Date.now(), ids });
@@ -141,6 +144,11 @@ const MODEL_PREFERENCES: Record<CloudProvider, Record<IntelligenceMode, string[]
     speed: ['deepseek-v4-flash', 'e2ee-gpt-oss-20b-p', 'openai-gpt-oss-120b'],
     balanced: ['deepseek-v4-flash', 'deepseek-v4-pro', 'qwen-3-6-plus', 'openai-gpt-oss-120b'],
     god: ['deepseek-v4-pro', 'qwen-3-6-plus', 'claude-opus-4-7-fast', 'openai-gpt-55-pro'],
+  },
+  hetzner: {
+    speed: ['zai-org/GLM-5.3-Flash', 'zai-org/GLM-5.3'],
+    balanced: ['zai-org/GLM-5.3', 'zai-org/GLM-5.3-Flash'],
+    god: ['zai-org/GLM-5.3', 'zai-org/GLM-5.3-Flash'],
   },
 };
 
@@ -340,6 +348,24 @@ async function callClaude(prompt: string, model: string, opts: RoutedCallOptions
   return String(data?.content?.find((part: any) => part?.type === 'text')?.text || '').trim();
 }
 
+async function callHetzner(prompt: string, model: string, opts: RoutedCallOptions): Promise<string> {
+  const key = envKey('hetzner');
+  if (!key) throw new Error('Hetzner Inference token unavailable');
+  const mode = normaliseMode(opts.mode);
+  const data = await providerPost(`${HETZNER_API}/chat/completions`, {
+    model,
+    messages: [
+      { role: 'system', content: SYSTEM_BASE + (mode === 'god' ? GOD_DIRECTIVE : '') },
+      { role: 'user', content: opts.json ? `${prompt}\n\nReturn ONLY valid JSON.` : prompt },
+    ],
+    max_tokens: opts.maxTokens || 4096,
+    ...(opts.json ? { response_format: { type: 'json_object' } } : {}),
+    ...(/^(?:zai-org|z-ai)\/glm-5\.3(?:-flash)?$/i.test(model) && (mode === 'speed' || opts.task === 'fast')
+      ? { reasoning_effort: 'low' } : {}),
+  }, { Authorization: `Bearer ${key}` }, routedTimeoutMs(opts, mode));
+  return String(data?.choices?.[0]?.message?.content || '').trim();
+}
+
 async function callGemini(prompt: string, model: string, opts: RoutedCallOptions): Promise<string> {
   const key = envKey('gemini');
   if (!key) throw new Error('Gemini key unavailable');
@@ -390,6 +416,7 @@ export async function callCloudProvider(provider: CloudProvider, prompt: string,
       else if (provider === 'grok') text = await callGrok(prompt, model, { ...opts, task, mode });
       else if (provider === 'gemini') text = await callGemini(prompt, model, { ...opts, task, mode });
       else if (provider === 'claude') text = await callClaude(prompt, model, { ...opts, task, mode });
+      else if (provider === 'hetzner') text = await callHetzner(prompt, model, { ...opts, task, mode });
       else text = await callVenice(prompt, model, { ...opts, task, mode });
       if (!text) throw new Error(`${provider}/${model} returned empty output`);
       if (opts.json) text = requireValidJson(text);
@@ -430,11 +457,12 @@ export function providerOrder(primary: string, mode: IntelligenceMode, task: Tas
   }
   if (primary && ordered.includes(primary)) ordered = [primary, ...ordered.filter((p) => p !== primary)];
   if (sensitive && ordered.includes('venice')) ordered = ['venice', ...ordered.filter((p) => p !== 'venice')];
+  if (primary === 'hetzner') ordered.unshift('hetzner');
   return ordered;
 }
 
 export async function routerSnapshot(): Promise<Record<string, any>> {
-  const entries = await Promise.all((['grok', 'gemini', 'openai', 'claude', 'venice'] as CloudProvider[]).map(async (provider) => {
+  const entries = await Promise.all((Object.keys(MODEL_PREFERENCES) as CloudProvider[]).map(async (provider) => {
     const ids = await discoverCloudModels(provider);
     return [provider, { configured: Boolean(envKey(provider)), modelCount: ids.length, models: ids.slice(0, 30) }];
   }));

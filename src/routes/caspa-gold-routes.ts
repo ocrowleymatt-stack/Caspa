@@ -30,7 +30,7 @@ router.get('/passes', (_req, res) => {
 });
 
 router.get('/jobs', (_req, res) => {
-  res.json({ success: true, data: { jobs: listRecentJobs() } });
+  res.json({ success: true, data: { jobs: listRecentJobs().filter((job) => !job.idempotencyKey?.startsWith('full-book:')) } });
 });
 
 router.get('/jobs/audit', (_req, res) => {
@@ -89,13 +89,13 @@ router.get('/publication-studio/status', (_req, res) => {
 
 router.get('/jobs/:jobId', (req, res) => {
   const job = getJob(req.params.jobId);
-  if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
+  if (!job || job.idempotencyKey?.startsWith('full-book:')) return res.status(404).json({ success: false, message: 'Job not found' });
   res.json({ success: true, data: job });
 });
 
 router.post('/jobs/:jobId/retry', (req, res) => {
   const job = getJob(req.params.jobId);
-  if (!job) return res.status(404).json({ success: false, message: 'Job not found' });
+  if (!job || job.idempotencyKey?.startsWith('full-book:')) return res.status(404).json({ success: false, message: 'Job not found' });
   if (job.type !== 'commission' || !job.input) {
     return res.status(400).json({ success: false, message: 'Only persisted Commission jobs can be resumed here.' });
   }

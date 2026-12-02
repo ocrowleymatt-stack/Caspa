@@ -21,7 +21,7 @@ function save(jobs: Map<string, CaspaJobRecord>): void {
   persistJobStore(jobs);
 }
 
-export function createJob(type: CaspaJobRecord['type'], stage = 'queued', options: { projectId?: string; idempotencyKey?: string } = {}): CaspaJobRecord {
+export function createJob(type: CaspaJobRecord['type'], stage = 'queued', options: { projectId?: string; idempotencyKey?: string; input?: CaspaJobRecord['input'] } = {}): CaspaJobRecord {
   const jobs = store();
   const userId = currentUser()?.id || 'legacy-owner';
   if (options.idempotencyKey) {
@@ -34,6 +34,7 @@ export function createJob(type: CaspaJobRecord['type'], stage = 'queued', option
     userId,
     projectId: options.projectId || currentProjectId(),
     idempotencyKey: options.idempotencyKey,
+    input: options.input,
     type,
     status: 'queued',
     createdAt: now,
@@ -173,6 +174,7 @@ export function reapStaleJobs(maxAgeMs = DEFAULT_STALE_ACTIVE_MS): number {
 function pruneCompleted(jobs: Map<string, CaspaJobRecord>): void {
   const completed = [...jobs.values()]
     .filter((j) => j.status === 'complete' || j.status === 'failed')
+    .reverse() // Later insertions win when multiple completions share the same millisecond.
     .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   if (completed.length <= MAX_COMPLETED) return;
   for (const job of completed.slice(MAX_COMPLETED)) {

@@ -56,8 +56,10 @@ ok "/api/caspa/gold/passes"
 curl -sf "${AUTH_HEADERS[@]}" "$BASE/api/caspa/gold/jobs/audit" | grep -q '"activeJobs"' || fail "/api/caspa/gold/jobs/audit"
 ok "/api/caspa/gold/jobs/audit"
 
-# Storage backups list
-curl -sf "${AUTH_HEADERS[@]}" "$BASE/api/caspa/storage/backups" | grep -q '"success":true' || fail "/api/caspa/storage/backups"
+# Storage backups list uses the same device scope header as Continue Locally.
+BACKUP_SCOPE="$(node -e 'process.stdout.write(require("node:crypto").randomUUID())')"
+curl -sf "${AUTH_HEADERS[@]}" -H "X-Caspa-Local-Scope: $BACKUP_SCOPE" \
+  "$BASE/api/caspa/storage/backups" | grep -q '"success":true' || fail "/api/caspa/storage/backups"
 ok "/api/caspa/storage/backups"
 
 # Novel Write Pro quality pass

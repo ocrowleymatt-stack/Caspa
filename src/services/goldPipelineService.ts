@@ -7,7 +7,6 @@ import type { GoldPassDefinition, GoldPassId, GoldPassResult } from '../types/go
 import { GOLD_PASS_DEFINITIONS } from '../types/gold';
 import { callServerAi } from './serverAiHelper';
 import {
-  LITERARY_ENGINE_RULES,
   ARTEFACT_FIRST,
   AWARD_BAR,
   engineRulesForMode,
@@ -26,7 +25,6 @@ export type GoldMeta = {
 };
 
 function passPrompt(passId: GoldPassId, text: string, meta: GoldMeta): string {
-  const sample = text.slice(0, 12000);
   const plot = buildServerPlotHoldBlock(meta.plotHold);
   const mode = (meta.mode || 'novel') as NovelWriteProMode;
   const nonfiction = mode === 'nonfiction' || mode === 'essay';
@@ -46,7 +44,7 @@ function passPrompt(passId: GoldPassId, text: string, meta: GoldMeta): string {
     target,
     '',
     'MANUSCRIPT:',
-    sample,
+    text,
   ]
     .filter(Boolean)
     .join('\n');
@@ -109,19 +107,23 @@ export async function runGoldPipeline(
 ): Promise<{ jobId: string; passes: GoldPassResult[]; finalText: string }> {
   const jobId = randomUUID();
   const passes: GoldPassResult[] = [];
-  let workingText = text;
+  if (text.length > 12_000) {
+    throw new Error('Gold Refinery accepts up to 12,000 characters at a time. Run Gold Pass on a chapter in the writing desk.');
+  }
+  let finalText = text;
 
   for (const def of GOLD_PASSES) {
     onProgress?.(def.id, 'running');
-    const result = await runGoldPass(def.id, workingText, meta);
+    const result = await runGoldPass(def.id, text, meta);
     passes.push(result);
-    if (result.revisedText?.trim()) {
-      workingText = result.revisedText;
+    if (def.id === 'final-cut') {
+      if (!result.revisedText) throw new Error('The provider returned no final cut. The manuscript is unchanged.');
+      finalText = result.revisedText;
     }
     onProgress?.(def.id, 'done', result);
   }
 
-  return { jobId, passes, finalText: workingText };
+  return { jobId, passes, finalText };
 }
 
 export function createJobId(): string {

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Local-first project persistence smoke — no Firebase, no server session.
+# Legacy local-first project persistence smoke — no Firebase, no server session.
 # Requires a running Caspa server (CASPA_SMOKE_URL, default http://127.0.0.1:3000).
 set -euo pipefail
 
@@ -29,7 +29,7 @@ const browser = await puppeteer.launch({
 
 try {
   const page = await browser.newPage();
-  await page.goto(base, { waitUntil: 'networkidle0', timeout: 60000 });
+  await page.goto(new URL('/legacy', base).href, { waitUntil: 'networkidle0', timeout: 60000 });
 
   // Clear any prior Caspa local state so the login gate appears.
   await page.evaluate(() => {

@@ -11,13 +11,7 @@ ok() { echo "OK: $1"; }
 evaluate_conf() {
   local conf="$1"
   [[ -f "$conf" ]] || fail "nginx conf not found: $conf"
-  if [[ -x "$ROOT/node_modules/.bin/tsx" ]]; then
-    "$ROOT/node_modules/.bin/tsx" "$ROOT/src/services/nginxIdentityPolicy.ts" "$conf"
-  elif command -v tsx >/dev/null 2>&1; then
-    tsx "$ROOT/src/services/nginxIdentityPolicy.ts" "$conf"
-  else
-    node --experimental-strip-types "$ROOT/src/services/nginxIdentityPolicy.ts" "$conf"
-  fi
+  node --experimental-strip-types "$ROOT/src/services/nginxIdentityPolicy.ts" "$conf"
 }
 
 if [[ -n "${VERIFY_NGINX_CONF:-}" ]]; then

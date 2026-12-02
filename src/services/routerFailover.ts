@@ -117,6 +117,9 @@ export async function callWithProviderFailover(
   const unfilteredPreferred = opts.strictProvider && primary && primary !== 'unified'
     ? [primary]
     : providerOrder(primary, mode, task, Boolean(opts.sensitive));
+  if (!opts.strictProvider && primary !== 'hetzner' && isProviderConfigured('hetzner')) {
+    unfilteredPreferred.push('hetzner');
+  }
   const attempts: RouterFailoverAttempt[] = [];
   const webRequired = Boolean(opts.useSearch);
   let localAttempted = false;
